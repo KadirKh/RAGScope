@@ -3,6 +3,9 @@ uvicorn[standard]
 pydantic-settings
 python-dotenv
 pymupdf
+numpy>=1.25
+faiss-cpu>=1.13.1
+sentence-transformers>=5.1.2
 pytest
 httpx
 ruff
