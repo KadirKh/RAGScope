@@ -1,0 +1,19 @@
+---
+description: Project rules for RAGScope, an evaluated RAG application.
+alwaysApply: true
+---
+
+# RAGScope development rules
+
+- Use Python 3.11 and the project's .venv.
+- Backend: FastAPI with type hints and clear module boundaries.
+- Separate ingestion, retrieval, generation, evaluation, and API logic.
+- Prefer small, testable functions and meaningful error messages.
+- Write pytest tests for important logic and bug fixes.
+- Do not fabricate benchmark results or claim untested functionality works.
+- Keep API keys and secrets in environment variables.
+- Never commit .env, virtual environments, private documents, or generated indexes.
+- Explain new dependencies and avoid unnecessary packages.
+- Do not introduce agents, fine-tuning, or complex abstractions without approval.
+- Run relevant tests and report failures honestly.
+- Before making broad changes, present a plan and wait for approval.
