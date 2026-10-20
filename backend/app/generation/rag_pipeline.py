@@ -3,9 +3,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.generation.context_builder import BuiltContext, Source, build_context
-from app.generation.llm_client import AnswerGenerator, GoogleGenAIClient
-from app.retrieval.hybrid_search import HybridSearch
+from ..retrieval.hybrid_search import HybridSearch
+from .context_builder import BuiltContext, Source, build_context
+from .llm_client import AnswerGenerator, GoogleGenAIClient
 
 _CITATION_PATTERN = re.compile(r"\[(S\d+)\]")
 _INSUFFICIENT_MARKERS = (

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import faiss
 import numpy as np
 
-from app.ingestion.chunker import TextChunk
-from app.retrieval.embeddings import l2_normalize
+from ..ingestion.chunker import TextChunk
+from .embeddings import l2_normalize
 
 
 @dataclass(frozen=True)

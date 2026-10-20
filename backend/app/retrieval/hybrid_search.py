@@ -3,10 +3,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.ingestion.chunker import TextChunk
-from app.retrieval.bm25_retriever import BM25Result, BM25Retriever
-from app.retrieval.search import SemanticSearch
-from app.retrieval.vector_store import SearchResult
+from ..ingestion.chunker import TextChunk
+from .bm25_retriever import BM25Result, BM25Retriever
+from .search import SemanticSearch
+from .vector_store import SearchResult
 
 DEFAULT_RRF_K = 60
 

@@ -6,17 +6,17 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.generation.llm_client import LLMClientError
-from app.generation.rag_pipeline import (
+from .generation.llm_client import LLMClientError
+from .generation.rag_pipeline import (
     InvalidCitationError,
     NoEvidenceError,
     RAGAnswer,
     RAGPipeline,
     RetrievalError,
 )
-from app.ingestion.chunker import chunk_pages
-from app.ingestion.pdf_loader import load_pdf
-from app.retrieval.hybrid_search import HybridSearch
+from .ingestion.chunker import chunk_pages
+from .ingestion.pdf_loader import load_pdf
+from .retrieval.hybrid_search import HybridSearch
 
 app = FastAPI(
     title="RAGScope",

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.ingestion.pdf_loader import ExtractedPage
+from .pdf_loader import ExtractedPage
 
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_OVERLAP = 150

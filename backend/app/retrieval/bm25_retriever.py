@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from rank_bm25 import BM25Okapi
 
-from app.ingestion.chunker import TextChunk
+from ..ingestion.chunker import TextChunk
 
 _TOKEN_PATTERN = re.compile(r"\b\w+\b", re.UNICODE)
 

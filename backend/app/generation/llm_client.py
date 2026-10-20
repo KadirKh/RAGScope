@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.core.config import Settings, get_settings
+from ..core.config import Settings, get_settings
 
 
 class LLMClientError(RuntimeError):

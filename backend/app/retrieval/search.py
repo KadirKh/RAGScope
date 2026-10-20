@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from app.ingestion.chunker import TextChunk
-from app.retrieval.embeddings import EmbeddingEncoder, SentenceTransformerEncoder
-from app.retrieval.vector_store import FaissVectorStore, SearchResult
+from ..ingestion.chunker import TextChunk
+from .embeddings import EmbeddingEncoder, SentenceTransformerEncoder
+from .vector_store import FaissVectorStore, SearchResult
 
 
 class SemanticSearch:

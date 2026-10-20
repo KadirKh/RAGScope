@@ -10,6 +10,12 @@ $env:PYTHONPATH = "backend"
 .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 ```
 
+From the repository root, the equivalent package-qualified command is:
+
+```powershell
+python -m uvicorn backend.app.main:app --reload --port 8000
+```
+
 The backend exposes:
 
 - `POST /documents/upload` for PDF ingestion and indexing
