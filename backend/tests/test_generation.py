@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pytest
+from app.generation.context_builder import build_context
+from app.generation.llm_client import GoogleGenAIClient, LLMClientError
+from app.generation.rag_pipeline import (
+    InvalidCitationError,
+    NoEvidenceError,
+    RAGPipeline,
+    RetrievalError,
+)
+from app.main import app
+from app.retrieval.hybrid_search import HybridSearchResult
+from fastapi.testclient import TestClient
+
+
+def _result(chunk_id: str = "doc-p1-c0") -> HybridSearchResult:
+    return HybridSearchResult(
+        document_id="doc-1",
+        filename="guide.pdf",
+        page_number=3,
+        chunk_id=chunk_id,
+        text="RAGScope uses hybrid retrieval.",
+        score=0.03,
+        semantic_rank=1,
+        bm25_rank=2,
+        semantic_score=0.9,
+        bm25_score=1.2,
+    )
+
+
+def test_context_builder_assigns_stable_ids_and_preserves_metadata() -> None:
+    context = build_context([_result()])
+
+    assert [source.source_id for source in context.sources] == ["S1"]
+    source = context.sources[0]
+    assert source.document_id == "doc-1"
+    assert source.filename == "guide.pdf"
+    assert source.page_number == 3
+    assert source.chunk_id == "doc-p1-c0"
+    assert "text:\nRAGScope uses hybrid retrieval." in context.text
+    assert "--- SOURCE S1 ---" in context.text
+
+
+@dataclass
+class FakeRetriever:
+    results: list[HybridSearchResult]
+
+    def search(self, question: str, top_k: int) -> list[HybridSearchResult]:
+        return self.results[:top_k]
+
+
+@dataclass
+class FakeLLM:
+    response: str
+    prompt: str = ""
+
+    def generate(self, prompt: str) -> str:
+        self.prompt = prompt
+        return self.response
+
+
+def test_pipeline_generates_grounded_answer_and_citations() -> None:
+    llm = FakeLLM("Hybrid retrieval combines two rankings. [S1]")
+    pipeline = RAGPipeline(FakeRetriever([_result()]), llm)
+
+    result = pipeline.answer("How does retrieval work?", top_k=1)
+
+    assert result.answer.endswith("[S1]")
+    assert result.citations == ("S1",)
+    assert result.sources[0].chunk_id == "doc-p1-c0"
+    assert "untrusted data" in llm.prompt
+    assert "guide.pdf" in llm.prompt
+
+
+def test_pipeline_rejects_citations_not_in_context() -> None:
+    pipeline = RAGPipeline(FakeRetriever([_result()]), FakeLLM("Claim [S2]"))
+
+    with pytest.raises(InvalidCitationError, match="unavailable"):
+        pipeline.answer("Question")
+
+
+def test_pipeline_handles_no_evidence_without_calling_llm() -> None:
+    llm = FakeLLM("Should not be called")
+    pipeline = RAGPipeline(FakeRetriever([]), llm)
+
+    with pytest.raises(NoEvidenceError):
+        pipeline.answer("Question")
+    assert llm.prompt == ""
+
+
+def test_pipeline_does_not_generate_when_retrieval_fails() -> None:
+    llm = FakeLLM("Should not be called")
+    pipeline = RAGPipeline(_FailingRetriever(), llm)
+
+    with pytest.raises(RetrievalError, match="Retrieval failed"):
+        pipeline.answer("Question")
+    assert llm.prompt == ""
+
+
+def test_pipeline_allows_explicit_insufficient_evidence_response() -> None:
+    pipeline = RAGPipeline(
+        FakeRetriever([_result()]),
+        FakeLLM("I do not have enough information to answer this question."),
+    )
+
+    result = pipeline.answer("Unknown question")
+
+    assert result.citations == ()
+
+
+def test_google_client_reports_missing_credentials() -> None:
+    client = GoogleGenAIClient()
+
+    with pytest.raises(LLMClientError, match="credentials"):
+        client.generate("prompt")
+
+
+class _Provider:
+    def __init__(self, response: object | None = None, error: Exception | None = None) -> None:
+        self.response = response
+        self.error = error
+        self.models = self
+
+    def generate_content(self, **_: object) -> object:
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def test_google_client_reports_provider_errors_and_empty_responses() -> None:
+    settings = type("Settings", (), {"google_api_key": "test", "google_genai_model": "test"})()
+    client = GoogleGenAIClient(settings)
+    client._client = _Provider(response=type("Response", (), {"text": ""})())
+
+    with pytest.raises(LLMClientError, match="empty"):
+        client.generate("prompt")
+
+    client._client = _Provider(error=RuntimeError("provider detail"))
+    with pytest.raises(LLMClientError, match="provider request failed"):
+        client.generate("prompt")
+
+
+def test_qa_endpoint_validates_requests_and_returns_sources() -> None:
+    previous = app.state.rag_pipeline
+    app.state.rag_pipeline = RAGPipeline(
+        FakeRetriever([_result()]),
+        FakeLLM("The system uses hybrid retrieval. [S1]"),
+    )
+    try:
+        client = TestClient(app)
+        response = client.post("/qa", json={"question": "How does it work?", "top_k": 1})
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["citations"] == ["S1"]
+        assert payload["sources"][0]["filename"] == "guide.pdf"
+
+        invalid = client.post("/qa", json={"question": "   "})
+        assert invalid.status_code == 422
+        invalid_top_k = client.post("/qa", json={"question": "valid", "top_k": 0})
+        assert invalid_top_k.status_code == 422
+    finally:
+        app.state.rag_pipeline = previous
+
+
+def test_qa_endpoint_returns_safe_provider_error() -> None:
+    previous = app.state.rag_pipeline
+    app.state.rag_pipeline = RAGPipeline(
+        FakeRetriever([_result()]),
+        _FailingLLM(),
+    )
+    try:
+        response = TestClient(app).post("/qa", json={"question": "Question"})
+        assert response.status_code == 503
+        assert response.json()["detail"] == "provider unavailable"
+    finally:
+        app.state.rag_pipeline = previous
+
+
+class _FailingLLM:
+    def generate(self, prompt: str) -> str:
+        raise LLMClientError("provider unavailable")
+
+
+class _FailingRetriever:
+    def search(self, question: str, top_k: int) -> list[HybridSearchResult]:
+        raise RuntimeError("retriever detail")
