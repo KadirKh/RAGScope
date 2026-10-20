@@ -23,7 +23,9 @@ The backend exposes:
 - `POST /qa` for grounded answers with source citations
 - `GET /evaluation/metrics` for saved metrics, or an explicit unavailable response
 
-Set `GOOGLE_API_KEY` and `GOOGLE_GENAI_MODEL` in a local `.env` file for live answers.
+Set `GEMINI_API_KEY` and `GOOGLE_GENAI_MODEL` in a local `.env` file for live answers.
+The backend also accepts the legacy `GOOGLE_API_KEY` variable for compatibility, but
+`GEMINI_API_KEY` takes precedence when both are set.
 
 ### Frontend
 

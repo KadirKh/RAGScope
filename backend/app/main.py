@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,11 @@ from .generation.rag_pipeline import (
 from .ingestion.chunker import chunk_pages
 from .ingestion.pdf_loader import load_pdf
 from .retrieval.hybrid_search import HybridSearch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DOCUMENTS_DIR = PROJECT_ROOT / "data" / "documents"
+EVALUATION_METRICS_PATH = PROJECT_ROOT / "data" / "evaluation" / "metrics.json"
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 app = FastAPI(
     title="RAGScope",
@@ -118,7 +124,7 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
     if not filename or Path(filename).suffix.lower() != ".pdf":
         raise HTTPException(status_code=422, detail="Only PDF uploads are supported")
     document_id = f"{Path(filename).stem}-{uuid4().hex[:8]}"
-    destination = Path("data/documents") / f"{document_id}.pdf"
+    destination = DOCUMENTS_DIR / f"{document_id}.pdf"
     destination.parent.mkdir(parents=True, exist_ok=True)
     status = DocumentStatusResponse(
         document_id=document_id,
@@ -127,8 +133,17 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
     )
     app.state.document_status[document_id] = status
     try:
-        destination.write_bytes(await file.read())
-        pages = load_pdf(destination, document_id=document_id)
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+            )
+        destination.write_bytes(content)
+        pages = [
+            replace(page, filename=filename)
+            for page in load_pdf(destination, document_id=document_id)
+        ]
         chunks = chunk_pages(pages)
         if not chunks:
             raise ValueError("The PDF did not contain extractable text")
@@ -142,9 +157,18 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
         )
         app.state.document_status[document_id] = status
         return DocumentUploadResponse(**status.model_dump())
+    except HTTPException:
+        app.state.document_status[document_id] = status.model_copy(
+            update={"status": "failed", "error": "Document processing failed"}
+        )
+        if destination.exists():
+            destination.unlink()
+        raise
     except Exception as exc:
         status = status.model_copy(update={"status": "failed", "error": "Document processing failed"})
         app.state.document_status[document_id] = status
+        if destination.exists():
+            destination.unlink()
         raise HTTPException(status_code=422, detail=status.error) from exc
 
 
@@ -158,14 +182,13 @@ def document_status(document_id: str) -> DocumentStatusResponse:
 
 @app.get("/evaluation/metrics", response_model=EvaluationMetricsResponse)
 def evaluation_metrics() -> EvaluationMetricsResponse:
-    metrics_path = Path("data/evaluation/metrics.json")
-    if not metrics_path.exists():
+    if not EVALUATION_METRICS_PATH.exists():
         return EvaluationMetricsResponse(
             available=False,
             message="No evaluation metrics are available yet.",
         )
     try:
-        payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+        payload = json.loads(EVALUATION_METRICS_PATH.read_text(encoding="utf-8"))
         metrics = payload.get("metrics", payload)
         if not isinstance(metrics, dict) or not all(
             isinstance(value, (int, float)) for value in metrics.values()

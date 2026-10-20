@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,7 +8,10 @@ class Settings(BaseSettings):
     app_name: str = "RAGScope"
     app_env: str = "development"
     log_level: str = "INFO"
-    google_api_key: str | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    google_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    )
     google_genai_model: str = Field(
         default="gemini-2.0-flash",
         validation_alias="GOOGLE_GENAI_MODEL",

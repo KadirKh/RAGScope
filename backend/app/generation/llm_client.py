@@ -41,7 +41,23 @@ class GoogleGenAIClient:
             )
             text = getattr(response, "text", None)
         except Exception as exc:
-            raise LLMClientError("The Google GenAI provider request failed") from exc
+            raise LLMClientError(self._provider_error_message(exc)) from exc
         if not isinstance(text, str) or not text.strip():
             raise LLMClientError("The Google GenAI provider returned an empty response")
         return text.strip()
+
+    @staticmethod
+    def _provider_error_message(error: Exception) -> str:
+        status_code = getattr(error, "status_code", None) or getattr(error, "code", None)
+        details = str(error).lower()
+        if status_code in (401, 403) or any(
+            marker in details
+            for marker in ("invalid api key", "unauthorized", "permission denied")
+        ):
+            return "Google GenAI credentials are invalid"
+        if status_code == 429 or any(
+            marker in details
+            for marker in ("rate limit", "quota", "resource exhausted")
+        ):
+            return "Google GenAI quota or rate limit exceeded"
+        return "The Google GenAI provider request failed"

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from app.core.config import Settings
 from app.generation.context_builder import build_context
 from app.generation.llm_client import GoogleGenAIClient, LLMClientError
 from app.generation.rag_pipeline import (
@@ -141,6 +142,30 @@ def test_google_client_reports_provider_errors_and_empty_responses() -> None:
     client._client = _Provider(error=RuntimeError("provider detail"))
     with pytest.raises(LLMClientError, match="provider request failed"):
         client.generate("prompt")
+
+
+def test_google_client_classifies_invalid_credentials_and_quota_errors() -> None:
+    settings = type("Settings", (), {"google_api_key": "test", "google_genai_model": "test"})()
+    client = GoogleGenAIClient(settings)
+
+    invalid_key_error = RuntimeError("invalid api key")
+    client._client = _Provider(error=invalid_key_error)
+    with pytest.raises(LLMClientError, match="credentials are invalid"):
+        client.generate("prompt")
+
+    quota_error = RuntimeError("resource exhausted")
+    client._client = _Provider(error=quota_error)
+    with pytest.raises(LLMClientError, match="quota or rate limit exceeded"):
+        client.generate("prompt")
+
+
+def test_settings_prefers_gemini_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "preferred")
+    monkeypatch.setenv("GOOGLE_API_KEY", "legacy")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.google_api_key == "preferred"
 
 
 def test_qa_endpoint_validates_requests_and_returns_sources() -> None:
