@@ -6,6 +6,7 @@ pymupdf
 numpy>=1.25
 faiss-cpu>=1.13.1
 sentence-transformers>=5.1.2
+rank-bm25>=0.2.2
 pytest
 httpx
 ruff

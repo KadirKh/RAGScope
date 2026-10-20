@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from rank_bm25 import BM25Okapi
+
+from app.ingestion.chunker import TextChunk
+
+_TOKEN_PATTERN = re.compile(r"\b\w+\b", re.UNICODE)
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase text and keep contiguous Unicode word characters as tokens."""
+    return _TOKEN_PATTERN.findall(text.lower())
+
+
+@dataclass(frozen=True)
+class BM25Result:
+    document_id: str
+    filename: str
+    page_number: int
+    chunk_id: str
+    text: str
+    score: float
+
+
+class BM25Retriever:
+    """Keyword retrieval over TextChunk objects using BM25Okapi."""
+
+    def __init__(self, chunks: list[TextChunk] | None = None) -> None:
+        self._chunks: list[TextChunk] = []
+        self._index: BM25Okapi | None = None
+        if chunks:
+            self.index_chunks(chunks)
+
+    def __len__(self) -> int:
+        return len(self._chunks)
+
+    def index_chunks(self, chunks: list[TextChunk]) -> None:
+        self._chunks.extend(chunks)
+        if self._chunks:
+            self._index = BM25Okapi([tokenize(chunk.text) for chunk in self._chunks])
+
+    def search(self, query: str, top_k: int = 5) -> list[BM25Result]:
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        if self._index is None:
+            return []
+
+        scores = self._index.get_scores(tokenize(query))
+        ranked_indices = sorted(
+            range(len(self._chunks)),
+            key=lambda index: (-float(scores[index]), index),
+        )[:top_k]
+        return [
+            BM25Result(
+                document_id=self._chunks[index].document_id,
+                filename=self._chunks[index].filename,
+                page_number=self._chunks[index].page_number,
+                chunk_id=self._chunks[index].chunk_id,
+                text=self._chunks[index].text,
+                score=float(scores[index]),
+            )
+            for index in ranked_indices
+        ]
