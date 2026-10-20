@@ -1,4 +1,9 @@
-from fastapi import FastAPI, HTTPException
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.generation.llm_client import LLMClientError
@@ -9,6 +14,8 @@ from app.generation.rag_pipeline import (
     RAGPipeline,
     RetrievalError,
 )
+from app.ingestion.chunker import chunk_pages
+from app.ingestion.pdf_loader import load_pdf
 from app.retrieval.hybrid_search import HybridSearch
 
 app = FastAPI(
@@ -17,6 +24,13 @@ app = FastAPI(
         "An intelligent document question-answering system with "
         "configurable retrieval and hallucination evaluation."
     ),
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -55,7 +69,31 @@ class QAResponse(BaseModel):
     sources: list[QASource]
 
 
+class DocumentUploadResponse(BaseModel):
+    document_id: str
+    filename: str
+    status: str
+    page_count: int
+    chunk_count: int
+
+
+class DocumentStatusResponse(BaseModel):
+    document_id: str
+    filename: str
+    status: str
+    page_count: int = 0
+    chunk_count: int = 0
+    error: str | None = None
+
+
+class EvaluationMetricsResponse(BaseModel):
+    available: bool
+    message: str
+    metrics: dict[str, float] = Field(default_factory=dict)
+
+
 app.state.rag_pipeline = RAGPipeline(retriever=HybridSearch())
+app.state.document_status: dict[str, DocumentStatusResponse] = {}
 
 
 @app.get("/", response_model=RootResponse)
@@ -72,6 +110,74 @@ def read_root() -> RootResponse:
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok", service="RAGScope")
+
+
+@app.post("/documents/upload", response_model=DocumentUploadResponse)
+async def upload_document(file: UploadFile) -> DocumentUploadResponse:
+    filename = Path(file.filename or "").name
+    if not filename or Path(filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=422, detail="Only PDF uploads are supported")
+    document_id = f"{Path(filename).stem}-{uuid4().hex[:8]}"
+    destination = Path("data/documents") / f"{document_id}.pdf"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    status = DocumentStatusResponse(
+        document_id=document_id,
+        filename=filename,
+        status="processing",
+    )
+    app.state.document_status[document_id] = status
+    try:
+        destination.write_bytes(await file.read())
+        pages = load_pdf(destination, document_id=document_id)
+        chunks = chunk_pages(pages)
+        if not chunks:
+            raise ValueError("The PDF did not contain extractable text")
+        app.state.rag_pipeline.retriever.index_chunks(chunks)
+        status = DocumentStatusResponse(
+            document_id=document_id,
+            filename=filename,
+            status="processed",
+            page_count=len(pages),
+            chunk_count=len(chunks),
+        )
+        app.state.document_status[document_id] = status
+        return DocumentUploadResponse(**status.model_dump())
+    except Exception as exc:
+        status = status.model_copy(update={"status": "failed", "error": "Document processing failed"})
+        app.state.document_status[document_id] = status
+        raise HTTPException(status_code=422, detail=status.error) from exc
+
+
+@app.get("/documents/{document_id}/status", response_model=DocumentStatusResponse)
+def document_status(document_id: str) -> DocumentStatusResponse:
+    status = app.state.document_status.get(document_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return status
+
+
+@app.get("/evaluation/metrics", response_model=EvaluationMetricsResponse)
+def evaluation_metrics() -> EvaluationMetricsResponse:
+    metrics_path = Path("data/evaluation/metrics.json")
+    if not metrics_path.exists():
+        return EvaluationMetricsResponse(
+            available=False,
+            message="No evaluation metrics are available yet.",
+        )
+    try:
+        payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+        metrics = payload.get("metrics", payload)
+        if not isinstance(metrics, dict) or not all(
+            isinstance(value, (int, float)) for value in metrics.values()
+        ):
+            raise ValueError
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail="Evaluation metrics could not be read") from exc
+    return EvaluationMetricsResponse(
+        available=True,
+        message="Evaluation metrics loaded from the saved report.",
+        metrics={key: float(value) for key, value in metrics.items()},
+    )
 
 
 @app.post("/qa", response_model=QAResponse)
