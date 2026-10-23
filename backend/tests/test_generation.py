@@ -160,6 +160,48 @@ def test_google_client_classifies_invalid_credentials_and_quota_errors() -> None
         client.generate("prompt")
 
 
+@pytest.mark.parametrize(
+    ("status_code", "category", "message"),
+    [
+        (404, "model_not_found", "model was not found"),
+        (503, "transient_provider", "temporarily unavailable"),
+    ],
+)
+def test_google_client_classifies_provider_status_errors(
+    status_code: int, category: str, message: str
+) -> None:
+    settings = type("Settings", (), {"google_api_key": "test", "google_genai_model": "test"})()
+    client = GoogleGenAIClient(settings)
+    provider_error_type = type("ProviderError", (RuntimeError,), {"status_code": status_code})
+    client._client = _Provider(error=provider_error_type())
+
+    with pytest.raises(LLMClientError, match=message) as raised:
+        client.generate("prompt")
+
+    assert raised.value.category == category
+    assert raised.value.status_code == status_code
+
+
+def test_google_client_logs_only_provider_category_and_status(caplog: pytest.LogCaptureFixture) -> None:
+    settings = type("Settings", (), {"google_api_key": "test", "google_genai_model": "test"})()
+    client = GoogleGenAIClient(settings)
+    provider_error_type = type(
+        "ProviderError",
+        (RuntimeError,),
+        {"status_code": 503, "__str__": lambda self: "secret prompt and api key"},
+    )
+    error = provider_error_type()
+    client._client = _Provider(error=error)
+
+    with caplog.at_level("WARNING"), pytest.raises(LLMClientError):
+        client.generate("prompt")
+
+    assert "category=transient_provider" in caplog.text
+    assert "status_code=503" in caplog.text
+    assert "secret prompt" not in caplog.text
+    assert "api key" not in caplog.text
+
+
 def test_settings_prefers_gemini_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "preferred")
     monkeypatch.setenv("GOOGLE_API_KEY", "legacy")
@@ -167,6 +209,18 @@ def test_settings_prefers_gemini_api_key(monkeypatch: pytest.MonkeyPatch) -> Non
     settings = Settings(_env_file=None)
 
     assert settings.google_api_key == "preferred"
+
+
+def test_settings_uses_current_default_model_without_override() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.google_genai_model == "gemini-3.5-flash"
+
+
+def test_settings_accepts_explicit_model_override() -> None:
+    settings = Settings(_env_file=None, GOOGLE_GENAI_MODEL="custom-model")
+
+    assert settings.google_genai_model == "custom-model"
 
 
 def test_qa_endpoint_validates_requests_and_returns_sources() -> None:

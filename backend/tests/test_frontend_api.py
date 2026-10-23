@@ -114,6 +114,7 @@ def test_document_upload_status_and_qa_share_indexed_document(tmp_path, monkeypa
         )(),
     )
     monkeypatch.setattr(main_module, "DOCUMENTS_DIR", tmp_path)
+    monkeypatch.setattr(main_module, "DATA_DIR", tmp_path)
     app.state.document_status = {}
     try:
         client = TestClient(app)

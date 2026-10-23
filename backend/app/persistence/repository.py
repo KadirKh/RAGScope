@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ..ingestion.chunker import TextChunk
+from .database import connect, initialize_schema
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass(frozen=True)
+class PersistentDocument:
+    document_id: str
+    filename: str
+    stored_path: str
+    status: str
+    page_count: int
+    chunk_count: int
+    size_bytes: int
+    sha256: str
+    created_at: str
+    updated_at: str
+    processed_at: str | None
+    error: str | None
+
+
+class DocumentRepository:
+    def __init__(self, database_path: str | Path) -> None:
+        self.database_path = Path(database_path)
+
+    def initialize(self) -> None:
+        initialize_schema(self.database_path)
+
+    def create_processing(
+        self,
+        *,
+        document_id: str,
+        filename: str,
+        stored_path: str,
+        size_bytes: int,
+        sha256: str,
+    ) -> None:
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO documents (
+                    document_id, filename, stored_path, status, size_bytes,
+                    sha256, created_at, updated_at
+                ) VALUES (?, ?, ?, 'processing', ?, ?, ?, ?)
+                """,
+                (
+                    document_id,
+                    filename,
+                    stored_path,
+                    size_bytes,
+                    sha256,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            connection.commit()
+
+    def store_chunks(
+        self,
+        document_id: str,
+        chunks: Iterable[TextChunk],
+        page_count: int | None = None,
+    ) -> None:
+        chunk_list = list(chunks)
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
+            connection.executemany(
+                """
+                INSERT INTO chunks (
+                    chunk_id, document_id, filename, page_number,
+                    chunk_ordinal, text, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        chunk.chunk_id,
+                        chunk.document_id,
+                        chunk.filename,
+                        chunk.page_number,
+                        _chunk_ordinal(chunk.chunk_id),
+                        chunk.text,
+                        timestamp,
+                    )
+                    for chunk in chunk_list
+                ],
+            )
+            connection.execute(
+                """
+                UPDATE documents
+                SET page_count = ?, chunk_count = ?, updated_at = ?
+                WHERE document_id = ?
+                """,
+                (
+                    page_count if page_count is not None else len(
+                        {chunk.page_number for chunk in chunk_list}
+                    ),
+                    len(chunk_list),
+                    timestamp,
+                    document_id,
+                ),
+            )
+            connection.commit()
+
+    def mark_processed(self, document_id: str) -> None:
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                UPDATE documents
+                SET status = 'processed', processed_at = ?, updated_at = ?, error = NULL
+                WHERE document_id = ?
+                """,
+                (timestamp, timestamp, document_id),
+            )
+            connection.commit()
+
+    def mark_failed(self, document_id: str, error: str) -> None:
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
+            connection.execute(
+                """
+                UPDATE documents
+                SET status = 'failed', page_count = 0, chunk_count = 0,
+                    processed_at = NULL, updated_at = ?, error = ?
+                WHERE document_id = ?
+                """,
+                (timestamp, error, document_id),
+            )
+            connection.commit()
+
+    def get(self, document_id: str) -> PersistentDocument | None:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT * FROM documents WHERE document_id = ?", (document_id,)
+            ).fetchone()
+        return _document_from_row(row) if row else None
+
+    def list_all(self) -> list[PersistentDocument]:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                "SELECT * FROM documents ORDER BY created_at, document_id"
+            ).fetchall()
+        return [_document_from_row(row) for row in rows]
+
+    def chunks_for_document(self, document_id: str) -> list[TextChunk]:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT document_id, filename, page_number, chunk_id, text
+                FROM chunks
+                WHERE document_id = ?
+                ORDER BY page_number, chunk_ordinal
+                """,
+                (document_id,),
+            ).fetchall()
+        return [
+            TextChunk(
+                document_id=row["document_id"],
+                filename=row["filename"],
+                page_number=row["page_number"],
+                chunk_id=row["chunk_id"],
+                text=row["text"],
+            )
+            for row in rows
+        ]
+
+    def all_active_chunks(self) -> list[TextChunk]:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT c.document_id, c.filename, c.page_number, c.chunk_id, c.text
+                FROM chunks AS c
+                JOIN documents AS d ON d.document_id = c.document_id
+                WHERE d.status = 'processed'
+                ORDER BY c.document_id, c.page_number, c.chunk_ordinal
+                """
+            ).fetchall()
+        return [
+            TextChunk(
+                document_id=row["document_id"],
+                filename=row["filename"],
+                page_number=row["page_number"],
+                chunk_id=row["chunk_id"],
+                text=row["text"],
+            )
+            for row in rows
+        ]
+
+    def remove(self, document_id: str) -> None:
+        with connect(self.database_path) as connection:
+            connection.execute("DELETE FROM documents WHERE document_id = ?", (document_id,))
+            connection.commit()
+
+
+def _chunk_ordinal(chunk_id: str) -> int:
+    try:
+        return int(chunk_id.rsplit("-c", 1)[1])
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"Invalid chunk ID: {chunk_id}") from exc
+
+
+def _document_from_row(row: sqlite3.Row) -> PersistentDocument:
+    return PersistentDocument(
+        document_id=row["document_id"],
+        filename=row["filename"],
+        stored_path=row["stored_path"],
+        status=row["status"],
+        page_count=row["page_count"],
+        chunk_count=row["chunk_count"],
+        size_bytes=row["size_bytes"],
+        sha256=row["sha256"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        processed_at=row["processed_at"],
+        error=row["error"],
+    )

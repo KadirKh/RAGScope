@@ -17,6 +17,9 @@ venv/
 # Local data and generated indexes
 data/documents/*
 data/evaluation/*
+data/*.sqlite3
+data/*.sqlite3-*
+data/indexes/*
 experiments/results/*
 storage/
 *.faiss

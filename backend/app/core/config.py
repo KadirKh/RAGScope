@@ -13,7 +13,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     )
     google_genai_model: str = Field(
-        default="gemini-2.0-flash",
+        default="gemini-3.5-flash",
         validation_alias="GOOGLE_GENAI_MODEL",
     )
 
