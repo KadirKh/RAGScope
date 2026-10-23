@@ -113,7 +113,8 @@ def test_pipeline_allows_explicit_insufficient_evidence_response() -> None:
 
 
 def test_google_client_reports_missing_credentials() -> None:
-    client = GoogleGenAIClient()
+    settings = Settings(_env_file=None, google_api_key=None)
+    client = GoogleGenAIClient(settings)
 
     with pytest.raises(LLMClientError, match="credentials"):
         client.generate("prompt")

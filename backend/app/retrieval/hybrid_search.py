@@ -45,8 +45,15 @@ class HybridSearch:
             raise ValueError(f"rrf_k must be a positive integer, got {rrf_k}")
 
     def index_chunks(self, chunks: list[TextChunk]) -> None:
-        self.semantic_search.index_chunks(chunks)
-        self.bm25_retriever.index_chunks(chunks)
+        semantic_snapshot = self.semantic_search._snapshot()
+        bm25_snapshot = self.bm25_retriever._snapshot()
+        try:
+            self.semantic_search.index_chunks(chunks)
+            self.bm25_retriever.index_chunks(chunks)
+        except Exception:
+            self.semantic_search._restore(semantic_snapshot)
+            self.bm25_retriever._restore(bm25_snapshot)
+            raise
 
     def search(self, query: str, top_k: int = 5) -> list[HybridSearchResult]:
         if not isinstance(query, str) or not query.strip():

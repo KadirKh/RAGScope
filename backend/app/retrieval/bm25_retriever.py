@@ -37,6 +37,12 @@ class BM25Retriever:
     def __len__(self) -> int:
         return len(self._chunks)
 
+    def _snapshot(self) -> tuple[list[TextChunk], BM25Okapi | None]:
+        return list(self._chunks), self._index
+
+    def _restore(self, snapshot: tuple[list[TextChunk], BM25Okapi | None]) -> None:
+        self._chunks, self._index = snapshot
+
     def index_chunks(self, chunks: list[TextChunk]) -> None:
         self._chunks.extend(chunks)
         if self._chunks:

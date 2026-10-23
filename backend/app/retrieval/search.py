@@ -18,6 +18,12 @@ class SemanticSearch:
         embeddings = self.encoder.encode([chunk.text for chunk in chunks])
         self.store.add(embeddings, chunks)
 
+    def _snapshot(self):
+        return self.store._snapshot()
+
+    def _restore(self, snapshot) -> None:
+        self.store._restore(snapshot)
+
     def search(self, query: str, top_k: int = 5) -> list[SearchResult]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")

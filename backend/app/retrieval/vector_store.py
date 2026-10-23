@@ -32,6 +32,12 @@ class FaissVectorStore:
     def __len__(self) -> int:
         return int(self._index.ntotal)
 
+    def _snapshot(self) -> tuple[faiss.Index, list[TextChunk]]:
+        return faiss.clone_index(self._index), list(self._chunks)
+
+    def _restore(self, snapshot: tuple[faiss.Index, list[TextChunk]]) -> None:
+        self._index, self._chunks = snapshot
+
     def add(self, embeddings: np.ndarray, chunks: list[TextChunk]) -> None:
         if len(chunks) == 0:
             if np.asarray(embeddings).size != 0:

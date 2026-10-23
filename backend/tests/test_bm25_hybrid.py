@@ -109,3 +109,48 @@ def test_hybrid_search_integrates_semantic_and_bm25_without_model_download() -> 
     assert [result.chunk_id for result in results] == ["alpha", "beta"]
     assert results[0].semantic_rank == 1
     assert results[0].bm25_rank == 1
+
+
+def test_hybrid_indexing_rolls_back_dense_index_when_bm25_fails(monkeypatch) -> None:
+    semantic = SemanticSearch(encoder=FakeEncoder())
+    bm25 = BM25Retriever([_chunk("existing", "existing")])
+    hybrid = HybridSearch(semantic_search=semantic, bm25_retriever=bm25)
+    hybrid.index_chunks([_chunk("initial", "initial")])
+
+    def fail_index(_: list[TextChunk]) -> None:
+        raise RuntimeError("simulated BM25 failure")
+
+    monkeypatch.setattr(bm25, "index_chunks", fail_index)
+
+    with pytest.raises(RuntimeError, match="simulated BM25 failure"):
+        hybrid.index_chunks([_chunk("new", "new")])
+
+    assert len(semantic.store) == 1
+    assert len(bm25) == 2
+    assert semantic.store._chunks[0].chunk_id == "initial"
+    assert bm25._chunks[0].chunk_id == "existing"
+    assert bm25._chunks[1].chunk_id == "initial"
+
+
+def test_hybrid_indexing_rolls_back_bm25_index_when_dense_fails(monkeypatch) -> None:
+    semantic = SemanticSearch(encoder=FakeEncoder())
+    bm25 = BM25Retriever([_chunk("existing", "existing")])
+    hybrid = HybridSearch(semantic_search=semantic, bm25_retriever=bm25)
+    hybrid.index_chunks([_chunk("initial", "initial")])
+
+    original_index = semantic.index_chunks
+
+    def fail_index(chunks: list[TextChunk]) -> None:
+        original_index(chunks)
+        raise RuntimeError("simulated dense failure")
+
+    monkeypatch.setattr(semantic, "index_chunks", fail_index)
+
+    with pytest.raises(RuntimeError, match="simulated dense failure"):
+        hybrid.index_chunks([_chunk("new", "new")])
+
+    assert len(semantic.store) == 1
+    assert len(bm25) == 2
+    assert semantic.store._chunks[0].chunk_id == "initial"
+    assert bm25._chunks[0].chunk_id == "existing"
+    assert bm25._chunks[1].chunk_id == "initial"
