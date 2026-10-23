@@ -23,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DOCUMENTS_DIR = PROJECT_ROOT / "data" / "documents"
 EVALUATION_METRICS_PATH = PROJECT_ROOT / "data" / "evaluation" / "metrics.json"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+PDF_SIGNATURE = b"%PDF"
 
 app = FastAPI(
     title="RAGScope",
@@ -139,6 +140,8 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
                 status_code=413,
                 detail=f"PDF upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit",
             )
+        if not content.startswith(PDF_SIGNATURE):
+            raise HTTPException(status_code=422, detail="Uploaded file is not a valid PDF")
         destination.write_bytes(content)
         pages = [
             replace(page, filename=filename)
@@ -158,18 +161,15 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
         app.state.document_status[document_id] = status
         return DocumentUploadResponse(**status.model_dump())
     except HTTPException:
-        app.state.document_status[document_id] = status.model_copy(
-            update={"status": "failed", "error": "Document processing failed"}
-        )
+        app.state.document_status.pop(document_id, None)
         if destination.exists():
             destination.unlink()
         raise
     except Exception as exc:
-        status = status.model_copy(update={"status": "failed", "error": "Document processing failed"})
-        app.state.document_status[document_id] = status
+        app.state.document_status.pop(document_id, None)
         if destination.exists():
             destination.unlink()
-        raise HTTPException(status_code=422, detail=status.error) from exc
+        raise HTTPException(status_code=422, detail="Document processing failed") from exc
 
 
 @app.get("/documents/{document_id}/status", response_model=DocumentStatusResponse)

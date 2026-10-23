@@ -28,6 +28,46 @@ def test_document_upload_rejects_non_pdf() -> None:
     assert response.json()["detail"] == "Only PDF uploads are supported"
 
 
+def test_document_upload_rejects_pdf_extension_without_signature(tmp_path, monkeypatch) -> None:
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module, "DOCUMENTS_DIR", tmp_path)
+    previous_status = app.state.document_status
+    app.state.document_status = {}
+    try:
+        response = TestClient(app).post(
+            "/documents/upload",
+            files={"file": ("notes.pdf", io.BytesIO(b"not a pdf"), "application/pdf")},
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Uploaded file is not a valid PDF"
+        assert list(tmp_path.iterdir()) == []
+        assert app.state.document_status == {}
+    finally:
+        app.state.document_status = previous_status
+
+
+def test_document_upload_rejects_malformed_pdf_and_cleans_up(tmp_path, monkeypatch) -> None:
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module, "DOCUMENTS_DIR", tmp_path)
+    previous_status = app.state.document_status
+    app.state.document_status = {}
+    try:
+        response = TestClient(app).post(
+            "/documents/upload",
+            files={"file": ("corrupt.pdf", io.BytesIO(b"%PDF-1.7\ninvalid"), "application/pdf")},
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Document processing failed"
+        assert list(tmp_path.iterdir()) == []
+        assert app.state.document_status == {}
+    finally:
+        app.state.document_status = previous_status
+
+
 def test_evaluation_metrics_reports_unavailable_without_saved_file() -> None:
     response = TestClient(app).get("/evaluation/metrics")
 

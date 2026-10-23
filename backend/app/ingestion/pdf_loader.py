@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pymupdf
 
+PDF_SIGNATURE = b"%PDF"
+
 
 @dataclass(frozen=True)
 class ExtractedPage:
@@ -26,7 +28,10 @@ def load_pdf(path: str | Path, document_id: str | None = None) -> list[Extracted
     filename = pdf_path.name
 
     try:
-        document = pymupdf.open(pdf_path)
+        pdf_bytes = pdf_path.read_bytes()
+        if not pdf_bytes.startswith(PDF_SIGNATURE):
+            raise ValueError("invalid PDF signature")
+        document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
         raise ValueError(f"Could not read PDF '{pdf_path.name}': {exc}") from exc
 
