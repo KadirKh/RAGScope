@@ -1,11 +1,14 @@
 import hashlib
 import json
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+import faiss
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -22,6 +25,7 @@ from .ingestion.chunker import chunk_pages
 from .ingestion.pdf_loader import load_pdf
 from .persistence import DocumentRepository, PersistentDocument
 from .retrieval.hybrid_search import HybridSearch
+from .retrieval.index_persistence import IndexGenerationStore, IndexPersistenceError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
@@ -30,6 +34,7 @@ DATABASE_PATH = DATA_DIR / "ragscope.sqlite3"
 EVALUATION_METRICS_PATH = PROJECT_ROOT / "data" / "evaluation" / "metrics.json"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 PDF_SIGNATURE = b"%PDF"
+logger = logging.getLogger(__name__)
 
 class HealthResponse(BaseModel):
     status: str
@@ -83,6 +88,36 @@ class DocumentStatusResponse(BaseModel):
     error: str | None = None
 
 
+class DocumentResponse(BaseModel):
+    document_id: str
+    filename: str
+    status: str
+    page_count: int
+    chunk_count: int
+    size_bytes: int
+    created_at: str
+    updated_at: str
+    error: str | None = None
+
+
+class IndexStatusResponse(BaseModel):
+    ready: bool
+    dense_status: str
+    bm25_status: str
+    active_generation_id: str | None = None
+    persisted_chunk_count: int
+    indexed_chunk_count: int
+    operation_in_progress: bool
+    error: str | None = None
+
+
+class IndexRebuildResponse(BaseModel):
+    status: str
+    message: str
+    generation_id: str | None = None
+    indexed_chunk_count: int
+
+
 class EvaluationMetricsResponse(BaseModel):
     available: bool
     message: str
@@ -98,6 +133,63 @@ def _status_response(document: PersistentDocument) -> DocumentStatusResponse:
         chunk_count=document.chunk_count,
         error=document.error,
     )
+
+
+def _document_response(document: PersistentDocument) -> DocumentResponse:
+    return DocumentResponse(
+        document_id=document.document_id,
+        filename=document.filename,
+        status=document.status,
+        page_count=document.page_count,
+        chunk_count=document.chunk_count,
+        size_bytes=document.size_bytes,
+        created_at=document.created_at,
+        updated_at=document.updated_at,
+        error=document.error,
+    )
+
+
+def _safe_document_path(document: PersistentDocument) -> Path:
+    root = DATA_DIR.resolve()
+    path = (DATA_DIR / document.stored_path).resolve()
+    if root not in path.parents:
+        raise ValueError("Stored document path is outside the data directory")
+    return path
+
+
+def _reset_and_index(chunks: list, retriever: HybridSearch) -> None:
+    retriever.semantic_search.store._index = faiss.IndexFlatIP(
+        retriever.semantic_search.store.dimension
+    )
+    retriever.semantic_search.store._chunks = []
+    retriever.bm25_retriever._replace_chunks([])
+    retriever.index_chunks(chunks)
+
+
+def _rebuild_indexes_locked(repository: DocumentRepository) -> str | None:
+    retriever = app.state.rag_pipeline.retriever
+    if not isinstance(retriever, HybridSearch):
+        raise IndexPersistenceError("Configured retriever does not support persistence")
+    chunks = repository.all_active_chunks()
+    if not chunks:
+        active_manifest = repository.active_index_manifest()
+        if active_manifest is not None:
+            repository.mark_index_manifest_invalid(
+                active_manifest.generation_id, "No active chunks"
+            )
+        _reset_and_index([], retriever)
+        app.state.retrieval_ready = True
+        return None
+    _reset_and_index(chunks, retriever)
+    IndexGenerationStore(DATA_DIR, repository).save_generation(retriever, chunks)
+    app.state.retrieval_ready = True
+    manifest = repository.active_index_manifest()
+    return manifest.generation_id if manifest is not None else None
+
+
+def _set_retrieval_failure(error: str) -> None:
+    app.state.retrieval_ready = False
+    app.state.retrieval_error = error
 
 
 def _sha256(content: bytes) -> str:
@@ -131,10 +223,17 @@ def _cleanup_upload_files(staging: Path, destination: Path) -> None:
 
 
 def _recover_persisted_documents() -> None:
+    with app.state.index_operation_lock:
+        _recover_persisted_documents_locked()
+
+
+def _recover_persisted_documents_locked() -> None:
     repository: DocumentRepository = app.state.persistence
     repository.initialize()
     statuses: dict[str, DocumentStatusResponse] = {}
     retriever = app.state.rag_pipeline.retriever
+    recoverable_chunks = []
+    processing_documents: list[str] = []
     for document in repository.list_all():
         if document.status in {"failed", "deleted"}:
             continue
@@ -160,14 +259,30 @@ def _recover_persisted_documents() -> None:
                     chunks,
                     page_count=len(pages),
                 )
-            retriever.index_chunks(chunks)
-            if document.status != "processed":
-                repository.mark_processed(document.document_id)
-            refreshed = repository.get(document.document_id)
-            if refreshed is not None:
-                statuses[document.document_id] = _status_response(refreshed)
+            recoverable_chunks.extend(chunks)
+            if document.status == "processing":
+                processing_documents.append(document.document_id)
         except (OSError, ValueError, RuntimeError):
             repository.mark_failed(document.document_id, "Document recovery failed")
+    try:
+        if isinstance(retriever, HybridSearch):
+            IndexGenerationStore(DATA_DIR, repository).restore_or_rebuild(
+                retriever, recoverable_chunks
+            )
+            for document_id in processing_documents:
+                repository.mark_processed(document_id)
+        else:
+            raise IndexPersistenceError("Configured retriever does not support persistence")
+    except (IndexPersistenceError, OSError, ValueError, RuntimeError):
+        logger.exception("Persistent retrieval recovery failed")
+        app.state.retrieval_ready = False
+        app.state.document_status = statuses
+        return
+    for document in repository.list_all():
+        if document.status == "processed":
+            statuses[document.document_id] = _status_response(document)
+    app.state.retrieval_ready = True
+    app.state.retrieval_error = None
     app.state.document_status = statuses
 
 
@@ -195,6 +310,10 @@ app.add_middleware(
 app.state.rag_pipeline = RAGPipeline(retriever=HybridSearch())
 app.state.persistence = DocumentRepository(DATABASE_PATH)
 app.state.document_status: dict[str, DocumentStatusResponse] = {}
+app.state.retrieval_ready = True
+app.state.retrieval_error: str | None = None
+app.state.index_operation_in_progress = False
+app.state.index_operation_lock = threading.RLock()
 
 
 @app.get("/", response_model=RootResponse)
@@ -215,6 +334,11 @@ def health() -> HealthResponse:
 
 @app.post("/documents/upload", response_model=DocumentUploadResponse)
 async def upload_document(file: UploadFile) -> DocumentUploadResponse:
+    with app.state.index_operation_lock:
+        return await _upload_document_locked(file)
+
+
+async def _upload_document_locked(file: UploadFile) -> DocumentUploadResponse:
     filename = Path(file.filename or "").name
     if not filename or Path(filename).suffix.lower() != ".pdf":
         raise HTTPException(status_code=422, detail="Only PDF uploads are supported")
@@ -261,6 +385,10 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
         try:
             retriever.index_chunks(chunks)
             repository.mark_processed(document_id)
+            if isinstance(retriever, HybridSearch):
+                IndexGenerationStore(DATA_DIR, repository).save_generation(
+                    retriever, list(retriever.semantic_search.store._chunks)
+                )
         except Exception:
             _restore_retriever(retriever, snapshot)
             raise
@@ -284,6 +412,21 @@ async def upload_document(file: UploadFile) -> DocumentUploadResponse:
         raise HTTPException(status_code=422, detail="Document processing failed") from exc
 
 
+@app.get("/documents", response_model=list[DocumentResponse])
+def list_documents() -> list[DocumentResponse]:
+    repository: DocumentRepository = app.state.persistence
+    return [_document_response(document) for document in repository.list_all(newest_first=True)]
+
+
+@app.get("/documents/{document_id}", response_model=DocumentResponse)
+def document_details(document_id: str) -> DocumentResponse:
+    repository: DocumentRepository = app.state.persistence
+    document = repository.get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return _document_response(document)
+
+
 @app.get("/documents/{document_id}/status", response_model=DocumentStatusResponse)
 def document_status(document_id: str) -> DocumentStatusResponse:
     repository: DocumentRepository = app.state.persistence
@@ -291,6 +434,86 @@ def document_status(document_id: str) -> DocumentStatusResponse:
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
     return _status_response(document)
+
+
+@app.delete("/documents/{document_id}")
+def delete_document(document_id: str) -> dict[str, str]:
+    with app.state.index_operation_lock:
+        repository: DocumentRepository = app.state.persistence
+        document = repository.get(document_id)
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        try:
+            removed = repository.delete_document(document_id)
+            if removed is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+            generation_id = _rebuild_indexes_locked(repository)
+            path = _safe_document_path(removed)
+            if path.exists():
+                path.unlink()
+            app.state.document_status.pop(document_id, None)
+            app.state.retrieval_error = None
+            return {
+                "status": "deleted",
+                "document_id": document_id,
+                "generation_id": generation_id or "",
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _set_retrieval_failure("Document deletion recovery failed")
+            logger.exception("Document deletion recovery failed: category=%s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Document deletion could not be completed") from exc
+
+
+@app.post("/indexes/rebuild", response_model=IndexRebuildResponse)
+def rebuild_indexes() -> IndexRebuildResponse:
+    with app.state.index_operation_lock:
+        app.state.index_operation_in_progress = True
+        try:
+            generation_id = _rebuild_indexes_locked(app.state.persistence)
+            count = len(app.state.rag_pipeline.retriever.semantic_search.store)
+            return IndexRebuildResponse(
+                status="ready",
+                message="Retrieval indexes rebuilt successfully.",
+                generation_id=generation_id,
+                indexed_chunk_count=count,
+            )
+        except Exception as exc:
+            _set_retrieval_failure("Index rebuild failed")
+            logger.exception("Index rebuild failed: category=%s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Index rebuild failed") from exc
+        finally:
+            app.state.index_operation_in_progress = False
+
+
+@app.get("/indexes/status", response_model=IndexStatusResponse)
+def index_status() -> IndexStatusResponse:
+    repository: DocumentRepository = app.state.persistence
+    retriever = app.state.rag_pipeline.retriever
+    persisted_count = len(repository.all_active_chunks())
+    indexed_count = 0
+    if isinstance(retriever, HybridSearch):
+        indexed_count = len(retriever.semantic_search.store)
+        bm25_count = len(retriever.bm25_retriever)
+    else:
+        bm25_count = 0
+    consistent = (
+        app.state.retrieval_ready
+        and indexed_count == persisted_count
+        and bm25_count == persisted_count
+    )
+    manifest = repository.active_index_manifest()
+    return IndexStatusResponse(
+        ready=consistent,
+        dense_status="ready" if consistent else "unavailable",
+        bm25_status="ready" if consistent else "unavailable",
+        active_generation_id=manifest.generation_id if manifest and consistent else None,
+        persisted_chunk_count=persisted_count,
+        indexed_chunk_count=indexed_count,
+        operation_in_progress=app.state.index_operation_in_progress,
+        error=None if consistent else getattr(app.state, "retrieval_error", None),
+    )
 
 
 @app.get("/evaluation/metrics", response_model=EvaluationMetricsResponse)
@@ -320,19 +543,22 @@ def evaluation_metrics() -> EvaluationMetricsResponse:
 def answer_question(request: QARequest) -> QAResponse:
     if not request.question.strip():
         raise HTTPException(status_code=422, detail="question must be a non-empty string")
-    pipeline: RAGPipeline = app.state.rag_pipeline
-    try:
-        result: RAGAnswer = pipeline.answer(request.question, top_k=request.top_k)
-    except NoEvidenceError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RetrievalError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except LLMClientError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except InvalidCitationError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    with app.state.index_operation_lock:
+        if not getattr(app.state, "retrieval_ready", True):
+            raise HTTPException(status_code=503, detail="Retrieval is unavailable")
+        pipeline: RAGPipeline = app.state.rag_pipeline
+        try:
+            result: RAGAnswer = pipeline.answer(request.question, top_k=request.top_k)
+        except NoEvidenceError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RetrievalError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except LLMClientError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except InvalidCitationError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
     return QAResponse(
         answer=result.answer,
         citations=list(result.citations),

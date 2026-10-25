@@ -43,6 +43,14 @@ class BM25Retriever:
     def _restore(self, snapshot: tuple[list[TextChunk], BM25Okapi | None]) -> None:
         self._chunks, self._index = snapshot
 
+    def _replace_chunks(self, chunks: list[TextChunk]) -> None:
+        self._chunks = list(chunks)
+        self._index = (
+            BM25Okapi([tokenize(chunk.text) for chunk in self._chunks])
+            if self._chunks
+            else None
+        )
+
     def index_chunks(self, chunks: list[TextChunk]) -> None:
         self._chunks.extend(chunks)
         if self._chunks:

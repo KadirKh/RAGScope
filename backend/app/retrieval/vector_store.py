@@ -38,6 +38,21 @@ class FaissVectorStore:
     def _restore(self, snapshot: tuple[faiss.Index, list[TextChunk]]) -> None:
         self._index, self._chunks = snapshot
 
+    def _load(self, index: faiss.Index, chunks: list[TextChunk]) -> None:
+        if index.d != self.dimension:
+            raise ValueError(
+                f"FAISS dimension {index.d} does not match index dimension {self.dimension}"
+            )
+        if index.ntotal != len(chunks):
+            raise ValueError(
+                f"FAISS vector count {index.ntotal} does not match chunks {len(chunks)}"
+            )
+        chunk_ids = [chunk.chunk_id for chunk in chunks]
+        if len(chunk_ids) != len(set(chunk_ids)):
+            raise ValueError("FAISS chunk metadata contains duplicate chunk IDs")
+        self._index = index
+        self._chunks = list(chunks)
+
     def add(self, embeddings: np.ndarray, chunks: list[TextChunk]) -> None:
         if len(chunks) == 0:
             if np.asarray(embeddings).size != 0:

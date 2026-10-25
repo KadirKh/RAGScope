@@ -30,6 +30,21 @@ class PersistentDocument:
     error: str | None
 
 
+@dataclass(frozen=True)
+class IndexManifest:
+    generation_id: str
+    status: str
+    directory: str
+    chunk_catalog_hash: str
+    embedding_model: str
+    embedding_dimension: int
+    chunker_version: str
+    tokenizer_version: str
+    created_at: str
+    activated_at: str | None
+    error: str | None
+
+
 class DocumentRepository:
     def __init__(self, database_path: str | Path) -> None:
         self.database_path = Path(database_path)
@@ -150,11 +165,12 @@ class DocumentRepository:
             ).fetchone()
         return _document_from_row(row) if row else None
 
-    def list_all(self) -> list[PersistentDocument]:
+    def list_all(self, *, newest_first: bool = False) -> list[PersistentDocument]:
         self.initialize()
         with connect(self.database_path) as connection:
             rows = connection.execute(
-                "SELECT * FROM documents ORDER BY created_at, document_id"
+                "SELECT * FROM documents ORDER BY created_at "
+                + ("DESC, document_id DESC" if newest_first else "ASC, document_id ASC")
             ).fetchall()
         return [_document_from_row(row) for row in rows]
 
@@ -209,6 +225,100 @@ class DocumentRepository:
             connection.execute("DELETE FROM documents WHERE document_id = ?", (document_id,))
             connection.commit()
 
+    def delete_document(self, document_id: str) -> PersistentDocument | None:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT * FROM documents WHERE document_id = ?", (document_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute("DELETE FROM documents WHERE document_id = ?", (document_id,))
+            connection.commit()
+        return _document_from_row(row)
+
+    def create_index_manifest(
+        self,
+        *,
+        generation_id: str,
+        directory: str,
+        chunk_catalog_hash: str,
+        embedding_model: str,
+        embedding_dimension: int,
+        chunker_version: str,
+        tokenizer_version: str,
+    ) -> None:
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO index_manifests (
+                    generation_id, status, directory, chunk_catalog_hash,
+                    embedding_model, embedding_dimension, chunker_version,
+                    tokenizer_version, created_at
+                ) VALUES (?, 'staged', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    generation_id,
+                    directory,
+                    chunk_catalog_hash,
+                    embedding_model,
+                    embedding_dimension,
+                    chunker_version,
+                    tokenizer_version,
+                    timestamp,
+                ),
+            )
+            connection.commit()
+
+    def activate_index_manifest(self, generation_id: str) -> None:
+        timestamp = utc_now()
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                UPDATE index_manifests
+                SET status = 'retired'
+                WHERE status = 'active' AND generation_id != ?
+                """,
+                (generation_id,),
+            )
+            updated = connection.execute(
+                """
+                UPDATE index_manifests
+                SET status = 'active', activated_at = ?, error = NULL
+                WHERE generation_id = ? AND status = 'staged'
+                """,
+                (timestamp, generation_id),
+            )
+            if updated.rowcount != 1:
+                raise ValueError(f"Index manifest is not staged: {generation_id}")
+            connection.commit()
+
+    def mark_index_manifest_invalid(self, generation_id: str, error: str) -> None:
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                UPDATE index_manifests
+                SET status = 'invalid', error = ?
+                WHERE generation_id = ?
+                """,
+                (error, generation_id),
+            )
+            connection.commit()
+
+    def active_index_manifest(self) -> IndexManifest | None:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM index_manifests
+                WHERE status = 'active'
+                ORDER BY activated_at DESC, generation_id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return _index_manifest_from_row(row) if row else None
+
 
 def _chunk_ordinal(chunk_id: str) -> int:
     try:
@@ -230,5 +340,21 @@ def _document_from_row(row: sqlite3.Row) -> PersistentDocument:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         processed_at=row["processed_at"],
+        error=row["error"],
+    )
+
+
+def _index_manifest_from_row(row: sqlite3.Row) -> IndexManifest:
+    return IndexManifest(
+        generation_id=row["generation_id"],
+        status=row["status"],
+        directory=row["directory"],
+        chunk_catalog_hash=row["chunk_catalog_hash"],
+        embedding_model=row["embedding_model"],
+        embedding_dimension=row["embedding_dimension"],
+        chunker_version=row["chunker_version"],
+        tokenizer_version=row["tokenizer_version"],
+        created_at=row["created_at"],
+        activated_at=row["activated_at"],
         error=row["error"],
     )

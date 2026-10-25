@@ -24,6 +24,9 @@ class SemanticSearch:
     def _restore(self, snapshot) -> None:
         self.store._restore(snapshot)
 
+    def _load_index(self, index, chunks: list[TextChunk]) -> None:
+        self.store._load(index, chunks)
+
     def search(self, query: str, top_k: int = 5) -> list[SearchResult]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")

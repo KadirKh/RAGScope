@@ -140,6 +140,7 @@ def test_upload_persists_file_metadata_and_restart_recovery(
         assert document.sha256 == hashlib.sha256(content).hexdigest()
         assert repository.chunks_for_document(document.document_id)
         assert (data_dir / document.stored_path).exists()
+        assert repository.active_index_manifest() is not None
 
         app.state.rag_pipeline = RAGPipeline(
             retriever=HybridSearch(
@@ -160,6 +161,35 @@ def test_upload_persists_file_metadata_and_restart_recovery(
             assert results[0].filename == "guide.pdf"
             assert results[0].document_id == document.document_id
             assert results[0].page_number == 1
+            answer = restarted_client.post(
+                "/qa", json={"question": "What is persistent?", "top_k": 1}
+            )
+            assert answer.status_code == 200
+            assert answer.json()["citations"] == ["S1"]
+            assert answer.json()["sources"][0]["document_id"] == document.document_id
+
+            second = restarted_client.post(
+                "/documents/upload",
+                files={
+                    "file": (
+                        "second.pdf",
+                        io.BytesIO(_pdf_bytes("Second document keyword")),
+                        "application/pdf",
+                    )
+                },
+            )
+            assert second.status_code == 200
+            second_id = second.json()["document_id"]
+            second_chunks = repository.chunks_for_document(second_id)
+            assert second_chunks
+            assert len(app.state.rag_pipeline.retriever.semantic_search.store) == (
+                len(repository.all_active_chunks())
+            )
+            assert len(app.state.rag_pipeline.retriever.bm25_retriever) == (
+                len(repository.all_active_chunks())
+            )
+            second_results = app.state.rag_pipeline.retriever.search("keyword", top_k=2)
+            assert any(result.document_id == second_id for result in second_results)
     finally:
         app.state.persistence = previous_repository
         app.state.rag_pipeline = previous_pipeline
@@ -216,6 +246,51 @@ def test_failed_indexing_cleans_chunks_and_staged_files(
         assert repository.chunks_for_document(document.document_id) == []
         assert list((data_dir / "documents").glob("*.pdf")) == []
         assert not (data_dir / "documents" / ".staging").exists()
+    finally:
+        app.state.persistence = previous_repository
+        app.state.rag_pipeline = previous_pipeline
+
+
+def test_failed_generation_save_rolls_back_document_and_retrieval_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.main as main_module
+
+    data_dir = tmp_path / "data"
+    documents_dir = data_dir / "documents"
+    repository = DocumentRepository(data_dir / "ragscope.sqlite3")
+    previous_repository = app.state.persistence
+    previous_pipeline = app.state.rag_pipeline
+    app.state.persistence = repository
+    app.state.rag_pipeline = RAGPipeline(
+        retriever=HybridSearch(
+            semantic_search=SemanticSearch(encoder=FakeEncoder()),
+            bm25_retriever=BM25Retriever(),
+        ),
+        llm_client=type("Generator", (), {"generate": lambda self, prompt: ""})(),
+    )
+    monkeypatch.setattr(main_module, "DATA_DIR", data_dir)
+    monkeypatch.setattr(main_module, "DOCUMENTS_DIR", documents_dir)
+
+    def fail_save(*_: object, **__: object) -> None:
+        raise RuntimeError("simulated generation save failure")
+
+    monkeypatch.setattr(main_module.IndexGenerationStore, "save_generation", fail_save)
+    try:
+        response = TestClient(app).post(
+            "/documents/upload",
+            files={"file": ("failed-generation.pdf", io.BytesIO(_pdf_bytes()), "application/pdf")},
+        )
+
+        assert response.status_code == 422
+        document = repository.list_all()[0]
+        assert document.status == "failed"
+        assert repository.chunks_for_document(document.document_id) == []
+        assert len(app.state.rag_pipeline.retriever.semantic_search.store) == 0
+        assert len(app.state.rag_pipeline.retriever.bm25_retriever) == 0
+        assert repository.active_index_manifest() is None
+        assert list(documents_dir.glob("*.pdf")) == []
+        assert not list((data_dir / "indexes" / "generations").glob(".staging-*"))
     finally:
         app.state.persistence = previous_repository
         app.state.rag_pipeline = previous_pipeline

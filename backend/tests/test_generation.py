@@ -76,6 +76,29 @@ def test_pipeline_generates_grounded_answer_and_citations() -> None:
     assert "guide.pdf" in llm.prompt
 
 
+def test_pipeline_accepts_grouped_bracketed_citations_from_model() -> None:
+    pipeline = RAGPipeline(
+        FakeRetriever([_result("doc-p1-c0"), _result("doc-p2-c0")]),
+        FakeLLM("The document covers retrieval and indexing. [S1, S2]"),
+    )
+
+    result = pipeline.answer("Summarise the document", top_k=2)
+
+    assert result.citations == ("S1", "S2")
+
+
+def test_pipeline_rejects_unbracketed_or_unknown_citations() -> None:
+    with pytest.raises(InvalidCitationError, match="no valid source citation"):
+        RAGPipeline(FakeRetriever([_result()]), FakeLLM("The answer cites S1.")).answer(
+            "Question"
+        )
+
+    with pytest.raises(InvalidCitationError, match="unavailable"):
+        RAGPipeline(FakeRetriever([_result()]), FakeLLM("Claim [S1, S99]")).answer(
+            "Question"
+        )
+
+
 def test_pipeline_rejects_citations_not_in_context() -> None:
     pipeline = RAGPipeline(FakeRetriever([_result()]), FakeLLM("Claim [S2]"))
 
