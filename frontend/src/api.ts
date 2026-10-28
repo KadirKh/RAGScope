@@ -1,4 +1,11 @@
-import type { DocumentStatus, EvaluationMetrics, QAResponse } from "./types";
+import type {
+  Document,
+  DocumentStatus,
+  EvaluationMetrics,
+  IndexRebuildResponse,
+  IndexStatus,
+  QAResponse,
+} from "./types";
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "");
 
@@ -44,4 +51,20 @@ export function uploadDocument(file: File): Promise<DocumentStatus> {
 
 export function getEvaluationMetrics(): Promise<EvaluationMetrics> {
   return request<EvaluationMetrics>("/evaluation/metrics");
+}
+
+export function getDocuments(): Promise<Document[]> {
+  return request<Document[]>("/documents");
+}
+
+export function deleteDocument(documentId: string): Promise<{ status: string; document_id: string; generation_id: string }> {
+  return request(`/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
+}
+
+export function rebuildIndexes(): Promise<IndexRebuildResponse> {
+  return request<IndexRebuildResponse>("/indexes/rebuild", { method: "POST" });
+}
+
+export function getIndexStatus(): Promise<IndexStatus> {
+  return request<IndexStatus>("/indexes/status");
 }

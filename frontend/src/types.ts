@@ -27,6 +27,36 @@ export type DocumentStatus = {
   error?: string | null;
 };
 
+export type Document = {
+  document_id: string;
+  filename: string;
+  status: "processing" | "processed" | "failed" | "deleted";
+  page_count: number;
+  chunk_count: number;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+  error?: string | null;
+};
+
+export type IndexStatus = {
+  ready: boolean;
+  dense_status: string;
+  bm25_status: string;
+  active_generation_id: string | null;
+  persisted_chunk_count: number;
+  indexed_chunk_count: number;
+  operation_in_progress: boolean;
+  error: string | null;
+};
+
+export type IndexRebuildResponse = {
+  status: string;
+  message: string;
+  generation_id: string | null;
+  indexed_chunk_count: number;
+};
+
 export type EvaluationMetrics = {
   available: boolean;
   message: string;
