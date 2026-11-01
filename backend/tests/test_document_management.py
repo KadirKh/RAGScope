@@ -171,6 +171,58 @@ def test_empty_rebuild_starts_cleanly(management_app) -> None:
     assert status["indexed_chunk_count"] == 0
 
 
+def test_index_status_rejects_missing_active_faiss_generation(management_app) -> None:
+    client, data_dir, repository = management_app
+    _upload(client, "missing-index.pdf", "alpha")
+    manifest = repository.active_index_manifest()
+    assert manifest is not None
+    (data_dir / manifest.directory / "faiss.index").unlink()
+
+    status = client.get("/indexes/status")
+
+    assert status.status_code == 200
+    assert status.json()["ready"] is False
+    assert status.json()["dense_status"] == "unavailable"
+
+
+def test_index_status_rejects_corrupt_active_manifest(management_app) -> None:
+    client, data_dir, repository = management_app
+    _upload(client, "corrupt-manifest.pdf", "alpha")
+    manifest = repository.active_index_manifest()
+    assert manifest is not None
+    (data_dir / manifest.directory / "manifest.json").write_text("{", encoding="utf-8")
+
+    status = client.get("/indexes/status")
+
+    assert status.status_code == 200
+    assert status.json()["ready"] is False
+
+
+def test_index_status_rejects_dense_bm25_chunk_mismatch(management_app) -> None:
+    client, _, _ = management_app
+    _upload(client, "mismatch.pdf", "alpha")
+    app.state.rag_pipeline.retriever.bm25_retriever._replace_chunks([])
+
+    status = client.get("/indexes/status")
+
+    assert status.status_code == 200
+    assert status.json()["ready"] is False
+
+
+def test_index_status_reports_recovery_in_progress(management_app) -> None:
+    client, _, _ = management_app
+    previous = app.state.index_operation_in_progress
+    app.state.index_operation_in_progress = True
+    try:
+        status = client.get("/indexes/status")
+    finally:
+        app.state.index_operation_in_progress = previous
+
+    assert status.status_code == 200
+    assert status.json()["operation_in_progress"] is True
+    assert status.json()["dense_status"] == "rebuilding"
+
+
 def test_failed_delete_marks_retrieval_unavailable_without_stale_success(
     management_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:

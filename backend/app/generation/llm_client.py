@@ -39,9 +39,11 @@ class GoogleGenAIClient:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._client = None
+        self.last_error_category: str | None = None
 
     def _get_client(self):
         if not self.settings.google_api_key:
+            self.last_error_category = "credentials_not_configured"
             raise LLMClientError("Google GenAI credentials are not configured")
         if self._client is None:
             try:
@@ -49,6 +51,7 @@ class GoogleGenAIClient:
 
                 self._client = genai.Client(api_key=self.settings.google_api_key)
             except Exception as exc:
+                self.last_error_category = "client_initialization"
                 logger.warning(
                     "Google GenAI client initialization failed: category=client_initialization"
                 )
@@ -67,6 +70,7 @@ class GoogleGenAIClient:
             text = getattr(response, "text", None)
         except Exception as exc:
             details = self._provider_error_details(exc)
+            self.last_error_category = details.category
             logger.warning(
                 "Google GenAI provider request failed: category=%s status_code=%s",
                 details.category,
@@ -78,6 +82,7 @@ class GoogleGenAIClient:
                 status_code=details.status_code,
             ) from exc
         if not isinstance(text, str) or not text.strip():
+            self.last_error_category = "empty_response"
             raise LLMClientError("The Google GenAI provider returned an empty response")
         return text.strip()
 

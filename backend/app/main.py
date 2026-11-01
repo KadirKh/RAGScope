@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -25,8 +26,13 @@ from .generation.rag_pipeline import (
 from .ingestion.chunker import chunk_pages
 from .ingestion.pdf_loader import load_pdf
 from .persistence import DocumentRepository, PersistentDocument
+from .persistence.database import connect
 from .retrieval.hybrid_search import HybridSearch
-from .retrieval.index_persistence import IndexGenerationStore, IndexPersistenceError
+from .retrieval.index_persistence import (
+    IndexGenerationStore,
+    IndexPersistenceError,
+    chunk_catalog_hash,
+)
 
 SETTINGS = get_settings()
 logging.basicConfig(level=SETTINGS.log_level)
@@ -42,6 +48,16 @@ logger = logging.getLogger(__name__)
 class HealthResponse(BaseModel):
     status: str
     service: str
+
+
+class ReadyResponse(BaseModel):
+    status: str
+    service: str
+    startup_complete: bool
+    database_ready: bool
+    retrieval_ready: bool
+    generation_configured: bool
+    generation_error_category: str | None = None
 
 
 class RootResponse(BaseModel):
@@ -195,6 +211,67 @@ def _set_retrieval_failure(error: str) -> None:
     app.state.retrieval_error = error
 
 
+def _generation_status() -> tuple[bool, str | None]:
+    generator = getattr(app.state.rag_pipeline, "llm_client", None)
+    settings = getattr(generator, "settings", None)
+    configured = bool(
+        getattr(settings, "google_api_key", None)
+        and getattr(settings, "google_genai_model", None)
+    )
+    category = getattr(generator, "last_error_category", None)
+    return configured, category
+
+
+def _database_is_ready() -> bool:
+    repository: DocumentRepository = app.state.persistence
+    repository.initialize()
+    with connect(repository.database_path) as connection:
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+    return {"documents", "chunks", "index_manifests", "app_metadata"} <= tables
+
+
+def _active_generation_is_valid(
+    repository: DocumentRepository,
+    retriever: object,
+    chunks: list,
+) -> bool:
+    if not chunks:
+        return True
+    if not isinstance(retriever, HybridSearch):
+        return False
+    manifest = repository.active_index_manifest()
+    if manifest is None:
+        return False
+    try:
+        directory = (DATA_DIR / manifest.directory).resolve()
+        if DATA_DIR.resolve() not in directory.parents:
+            return False
+        data = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        expected_ids = [chunk.chunk_id for chunk in chunks]
+        if (
+            data.get("generation_id") != manifest.generation_id
+            or data.get("chunk_ids") != expected_ids
+            or data.get("chunk_catalog_hash") != chunk_catalog_hash(chunks)
+            or data.get("vector_count") != len(chunks)
+            or data.get("embedding_dimension")
+            != retriever.semantic_search.store.dimension
+        ):
+            return False
+        index = faiss.read_index(str(directory / "faiss.index"))
+        if index.ntotal != len(chunks) or index.d != retriever.semantic_search.store.dimension:
+            return False
+        dense_ids = [chunk.chunk_id for chunk in retriever.semantic_search.store._chunks]
+        bm25_ids = [chunk.chunk_id for chunk in retriever.bm25_retriever._chunks]
+        return dense_ids == expected_ids and bm25_ids == expected_ids
+    except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, json.JSONDecodeError):
+        return False
+
+
 def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
@@ -291,9 +368,22 @@ def _recover_persisted_documents_locked() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    _recover_persisted_documents()
+    app.state.startup_complete = False
+    app.state.database_ready = False
+    app.state.index_operation_in_progress = True
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+        app.state.persistence.initialize()
+        app.state.database_ready = True
+        _recover_persisted_documents()
+    except Exception:
+        logger.exception("Application startup recovery failed")
+        app.state.startup_error = "Startup initialization failed"
+        app.state.retrieval_ready = False
+    finally:
+        app.state.startup_complete = True
+        app.state.index_operation_in_progress = False
     yield
 
 
@@ -317,6 +407,9 @@ app.state.persistence = DocumentRepository(DATABASE_PATH)
 app.state.document_status: dict[str, DocumentStatusResponse] = {}
 app.state.retrieval_ready = True
 app.state.retrieval_error: str | None = None
+app.state.startup_complete = True
+app.state.database_ready = True
+app.state.startup_error: str | None = None
 app.state.index_operation_in_progress = False
 app.state.index_operation_lock = threading.RLock()
 
@@ -345,7 +438,33 @@ def read_root() -> RootResponse:
 
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
+    """Lightweight process liveness probe; performs no dependency checks."""
     return HealthResponse(status="ok", service="RAGScope")
+
+
+@app.get("/ready", response_model=ReadyResponse)
+def ready() -> ReadyResponse:
+    """Report startup and database readiness without contacting external providers."""
+    try:
+        database_ready = _database_is_ready()
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        database_ready = False
+    startup_complete = bool(getattr(app.state, "startup_complete", False))
+    generation_configured, generation_error_category = _generation_status()
+    response = ReadyResponse(
+        status="ready" if startup_complete and database_ready else "unavailable",
+        service="RAGScope",
+        startup_complete=startup_complete,
+        database_ready=database_ready,
+        retrieval_ready=bool(getattr(app.state, "retrieval_ready", False)),
+        generation_configured=generation_configured,
+        generation_error_category=generation_error_category,
+    )
+    if response.status != "ready":
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(status_code=503, content=response.model_dump())
+    return response
 
 
 @app.post("/documents/upload", response_model=DocumentUploadResponse)
@@ -505,9 +624,15 @@ def rebuild_indexes() -> IndexRebuildResponse:
 
 @app.get("/indexes/status", response_model=IndexStatusResponse)
 def index_status() -> IndexStatusResponse:
+    """Report whether dense and keyword indexes share a valid active generation."""
     repository: DocumentRepository = app.state.persistence
+    try:
+        persisted_chunks = repository.all_active_chunks()
+        manifest = repository.active_index_manifest()
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Retrieval status is unavailable") from None
     retriever = app.state.rag_pipeline.retriever
-    persisted_count = len(repository.all_active_chunks())
+    persisted_count = len(persisted_chunks)
     indexed_count = 0
     if isinstance(retriever, HybridSearch):
         indexed_count = len(retriever.semantic_search.store)
@@ -518,17 +643,23 @@ def index_status() -> IndexStatusResponse:
         app.state.retrieval_ready
         and indexed_count == persisted_count
         and bm25_count == persisted_count
+        and _active_generation_is_valid(repository, retriever, persisted_chunks)
     )
-    manifest = repository.active_index_manifest()
+    operation_in_progress = app.state.index_operation_in_progress
+    status_error = (
+        "Index operation in progress"
+        if operation_in_progress
+        else getattr(app.state, "retrieval_error", None)
+    )
     return IndexStatusResponse(
         ready=consistent,
-        dense_status="ready" if consistent else "unavailable",
-        bm25_status="ready" if consistent else "unavailable",
+        dense_status="rebuilding" if operation_in_progress else ("ready" if consistent else "unavailable"),
+        bm25_status="rebuilding" if operation_in_progress else ("ready" if consistent else "unavailable"),
         active_generation_id=manifest.generation_id if manifest and consistent else None,
         persisted_chunk_count=persisted_count,
         indexed_chunk_count=indexed_count,
-        operation_in_progress=app.state.index_operation_in_progress,
-        error=None if consistent else getattr(app.state, "retrieval_error", None),
+        operation_in_progress=operation_in_progress,
+        error=None if consistent else status_error,
     )
 
 
