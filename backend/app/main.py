@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from .core.config import get_settings
 from .generation.llm_client import LLMClientError
 from .generation.rag_pipeline import (
     InvalidCitationError,
@@ -27,12 +28,14 @@ from .persistence import DocumentRepository, PersistentDocument
 from .retrieval.hybrid_search import HybridSearch
 from .retrieval.index_persistence import IndexGenerationStore, IndexPersistenceError
 
+SETTINGS = get_settings()
+logging.basicConfig(level=SETTINGS.log_level)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = PROJECT_ROOT / "data"
-DOCUMENTS_DIR = PROJECT_ROOT / "data" / "documents"
-DATABASE_PATH = DATA_DIR / "ragscope.sqlite3"
-EVALUATION_METRICS_PATH = PROJECT_ROOT / "data" / "evaluation" / "metrics.json"
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+DATA_DIR = SETTINGS.data_dir
+DOCUMENTS_DIR = DATA_DIR / "documents"
+DATABASE_PATH = SETTINGS.resolved_database_path
+EVALUATION_METRICS_PATH = DATA_DIR / "evaluation" / "metrics.json"
+MAX_UPLOAD_BYTES = SETTINGS.max_upload_bytes
 PDF_SIGNATURE = b"%PDF"
 logger = logging.getLogger(__name__)
 
@@ -288,6 +291,8 @@ def _recover_persisted_documents_locked() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
     _recover_persisted_documents()
     yield
 
@@ -302,7 +307,7 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=SETTINGS.allowed_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -314,6 +319,17 @@ app.state.retrieval_ready = True
 app.state.retrieval_error: str | None = None
 app.state.index_operation_in_progress = False
 app.state.index_operation_lock = threading.RLock()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=SETTINGS.port,
+        reload=SETTINGS.app_env == "development",
+    )
 
 
 @app.get("/", response_model=RootResponse)

@@ -7,7 +7,8 @@ import type {
   QAResponse,
 } from "./types";
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "");
+const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+const defaultApiBaseUrl = import.meta.env.PROD ? undefined : "http://localhost:8000";
 
 export class ApiError extends Error {
   status: number;
@@ -19,18 +20,33 @@ export class ApiError extends Error {
   }
 }
 
-function requireBaseUrl(): string {
-  if (!apiBaseUrl) {
-    throw new ApiError("VITE_API_BASE_URL is not configured.", 0);
+export function getApiBaseUrl(): string {
+  const value = configuredApiBaseUrl || defaultApiBaseUrl;
+  if (!value) {
+    throw new ApiError("VITE_API_BASE_URL must be configured for production builds.", 0);
   }
-  return apiBaseUrl;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new ApiError("VITE_API_BASE_URL must be a valid HTTP(S) URL.", 0);
+  }
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new ApiError("VITE_API_BASE_URL must be a valid HTTP(S) URL.", 0);
+  }
+  return value.replace(/\/+$/, "");
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${requireBaseUrl()}${path}`, options);
+  const response = await fetch(`${getApiBaseUrl()}${path}`, options);
   const payload = (await response.json().catch(() => ({}))) as { detail?: string };
   if (!response.ok) {
-    throw new ApiError(payload.detail ?? "The API request failed.", response.status);
+    const message = response.status >= 500
+      ? response.status === 503
+        ? "The service is temporarily unavailable. Try again shortly."
+        : "The API request failed."
+      : payload.detail ?? "The API request failed.";
+    throw new ApiError(message, response.status);
   }
   return payload as T;
 }
