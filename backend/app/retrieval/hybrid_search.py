@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -55,20 +56,30 @@ class HybridSearch:
             self.bm25_retriever._restore(bm25_snapshot)
             raise
 
-    def search(self, query: str, top_k: int = 5) -> list[HybridSearchResult]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        timing: dict[str, float] | None = None,
+    ) -> list[HybridSearchResult]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
         if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
             raise ValueError(f"top_k must be >= 1, got {top_k}")
 
-        semantic_results = self.semantic_search.search(query, top_k)
-        bm25_results = self.bm25_retriever.search(query, top_k)
-        return self.fuse_results(
+        semantic_results = self.semantic_search.search(query, top_k, timing=timing)
+        bm25_results = self.bm25_retriever.search(query, top_k, timing=timing)
+        fusion_started = time.perf_counter()
+        results = self.fuse_results(
             semantic_results,
             bm25_results,
             top_k=top_k,
             rrf_k=self.rrf_k,
         )
+        if timing is not None:
+            timing["fusion_ms"] = (time.perf_counter() - fusion_started) * 1000
+        return results
 
     @classmethod
     def fuse_results(

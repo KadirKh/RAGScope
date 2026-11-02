@@ -4,6 +4,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +20,6 @@ from .generation.llm_client import LLMClientError
 from .generation.rag_pipeline import (
     InvalidCitationError,
     NoEvidenceError,
-    RAGAnswer,
     RAGPipeline,
     RetrievalError,
 )
@@ -690,22 +690,50 @@ def evaluation_metrics() -> EvaluationMetricsResponse:
 def answer_question(request: QARequest) -> QAResponse:
     if not request.question.strip():
         raise HTTPException(status_code=422, detail="question must be a non-empty string")
-    with app.state.index_operation_lock:
-        if not getattr(app.state, "retrieval_ready", True):
-            raise HTTPException(status_code=503, detail="Retrieval is unavailable")
-        pipeline: RAGPipeline = app.state.rag_pipeline
-        try:
-            result: RAGAnswer = pipeline.answer(request.question, top_k=request.top_k)
-        except NoEvidenceError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RetrievalError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except LLMClientError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except InvalidCitationError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    request_id = uuid4().hex
+    request_started = time.perf_counter()
+    timing: dict[str, float] = {}
+    logger.info("QA_TIMING request_id=%s event=received", request_id)
+    lock_started = time.perf_counter()
+    try:
+        with app.state.index_operation_lock:
+            timing["lock_wait_ms"] = (time.perf_counter() - lock_started) * 1000
+            if not getattr(app.state, "retrieval_ready", True):
+                raise HTTPException(status_code=503, detail="Retrieval is unavailable")
+            pipeline: RAGPipeline = app.state.rag_pipeline
+            result = pipeline.answer(
+                request.question,
+                top_k=request.top_k,
+                timing=timing,
+            )
+    except NoEvidenceError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RetrievalError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except InvalidCitationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        total_ms = (time.perf_counter() - request_started) * 1000
+        fields = {
+            "lock_wait_ms": timing.get("lock_wait_ms", 0.0),
+            "embedding_ms": timing.get("embedding_ms", 0.0),
+            "faiss_ms": timing.get("faiss_ms", 0.0),
+            "bm25_ms": timing.get("bm25_ms", 0.0),
+            "fusion_ms": timing.get("fusion_ms", 0.0),
+            "context_ms": timing.get("context_ms", 0.0),
+            "generation_ms": timing.get("generation_ms", 0.0),
+            "citation_ms": timing.get("citation_ms", 0.0),
+            "total_ms": total_ms,
+        }
+        logger.info(
+            "QA_TIMING request_id=%s %s",
+            request_id,
+            " ".join(f"{key}={value:.3f}" for key, value in fields.items()),
+        )
     return QAResponse(
         answer=result.answer,
         citations=list(result.citations),

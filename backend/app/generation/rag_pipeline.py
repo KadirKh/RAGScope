@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 
 from ..retrieval.hybrid_search import HybridSearch
@@ -45,21 +46,41 @@ class RAGPipeline:
         self.retriever = retriever
         self.llm_client = llm_client or GoogleGenAIClient()
 
-    def answer(self, question: str, top_k: int = 5) -> RAGAnswer:
+    def answer(
+        self,
+        question: str,
+        top_k: int = 5,
+        *,
+        timing: dict[str, float] | None = None,
+    ) -> RAGAnswer:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         try:
-            results = self.retriever.search(question, top_k=top_k)
+            if timing is None:
+                results = self.retriever.search(question, top_k=top_k)
+            elif isinstance(self.retriever, HybridSearch):
+                results = self.retriever.search(question, top_k=top_k, timing=timing)
+            else:
+                results = self.retriever.search(question, top_k=top_k)
         except ValueError:
             raise
         except Exception as exc:
             raise RetrievalError("Retrieval failed") from exc
         if not results:
             raise NoEvidenceError("No relevant evidence was found")
+        context_started = time.perf_counter()
         context = build_context(results)
+        if timing is not None:
+            timing["context_ms"] = (time.perf_counter() - context_started) * 1000
         prompt = self._build_prompt(question, context)
+        generation_started = time.perf_counter()
         answer = self.llm_client.generate(prompt)
+        if timing is not None:
+            timing["generation_ms"] = (time.perf_counter() - generation_started) * 1000
+        citation_started = time.perf_counter()
         citations = self._validate_citations(answer, context)
+        if timing is not None:
+            timing["citation_ms"] = (time.perf_counter() - citation_started) * 1000
         return RAGAnswer(answer=answer, citations=tuple(citations), sources=context.sources)
 
     @staticmethod

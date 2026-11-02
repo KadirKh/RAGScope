@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from ..ingestion.chunker import TextChunk
 from .embeddings import EmbeddingEncoder, SentenceTransformerEncoder
 from .vector_store import FaissVectorStore, SearchResult
@@ -27,8 +29,21 @@ class SemanticSearch:
     def _load_index(self, index, chunks: list[TextChunk]) -> None:
         self.store._load(index, chunks)
 
-    def search(self, query: str, top_k: int = 5) -> list[SearchResult]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        timing: dict[str, float] | None = None,
+    ) -> list[SearchResult]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
+        embedding_started = time.perf_counter()
         query_embedding = self.encoder.encode([query])
-        return self.store.search(query_embedding, top_k)
+        if timing is not None:
+            timing["embedding_ms"] = (time.perf_counter() - embedding_started) * 1000
+        faiss_started = time.perf_counter()
+        results = self.store.search(query_embedding, top_k)
+        if timing is not None:
+            timing["faiss_ms"] = (time.perf_counter() - faiss_started) * 1000
+        return results

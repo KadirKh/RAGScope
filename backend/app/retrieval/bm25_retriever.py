@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 
 from rank_bm25 import BM25Okapi
@@ -56,7 +57,13 @@ class BM25Retriever:
         if self._chunks:
             self._index = BM25Okapi([tokenize(chunk.text) for chunk in self._chunks])
 
-    def search(self, query: str, top_k: int = 5) -> list[BM25Result]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        timing: dict[str, float] | None = None,
+    ) -> list[BM25Result]:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
         if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
@@ -64,12 +71,13 @@ class BM25Retriever:
         if self._index is None:
             return []
 
+        started = time.perf_counter()
         scores = self._index.get_scores(tokenize(query))
         ranked_indices = sorted(
             range(len(self._chunks)),
             key=lambda index: (-float(scores[index]), index),
         )[:top_k]
-        return [
+        results = [
             BM25Result(
                 document_id=self._chunks[index].document_id,
                 filename=self._chunks[index].filename,
@@ -80,3 +88,6 @@ class BM25Retriever:
             )
             for index in ranked_indices
         ]
+        if timing is not None:
+            timing["bm25_ms"] = (time.perf_counter() - started) * 1000
+        return results
