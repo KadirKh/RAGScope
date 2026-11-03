@@ -62,3 +62,15 @@ export type EvaluationMetrics = {
   message: string;
   metrics: Record<string, number>;
 };
+
+export type HealthStatus = { status: string; service: string };
+
+export type ReadyStatus = {
+  status: string;
+  service: string;
+  startup_complete: boolean;
+  database_ready: boolean;
+  retrieval_ready: boolean;
+  generation_configured: boolean;
+  generation_error_category: string | null;
+};

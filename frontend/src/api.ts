@@ -6,6 +6,7 @@ import type {
   IndexStatus,
   QAResponse,
 } from "./types";
+import type { HealthStatus, ReadyStatus } from "./types";
 
 const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
 const defaultApiBaseUrl = import.meta.env.PROD ? undefined : "http://localhost:8000";
@@ -83,4 +84,12 @@ export function rebuildIndexes(): Promise<IndexRebuildResponse> {
 
 export function getIndexStatus(): Promise<IndexStatus> {
   return request<IndexStatus>("/indexes/status");
+}
+
+export function getHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>("/health");
+}
+
+export function getReady(): Promise<ReadyStatus> {
+  return request<ReadyStatus>("/ready");
 }

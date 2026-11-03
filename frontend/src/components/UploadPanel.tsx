@@ -30,22 +30,22 @@ export function UploadPanel({ onUploaded }: Props) {
   }
 
   return (
-    <section className="rounded-3xl bg-ink p-6 text-white shadow-xl">
+    <section className="rounded-lg border border-border bg-surface p-6 text-ink shadow-card">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[0.2em] text-violet-200">Corpus</p>
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-accent">Corpus</p>
           <h2 className="mt-2 text-xl font-semibold">Add a PDF knowledge source</h2>
-          <p className="mt-2 text-sm text-slate-300">Pages are chunked and indexed for hybrid retrieval.</p>
+          <p className="mt-2 text-sm text-muted">Pages are chunked and indexed for hybrid retrieval.</p>
         </div>
-        <span className="rounded-full bg-white/10 px-3 py-1 text-xs text-slate-200">
+        <span className="rounded-full bg-surface-subtle px-3 py-1 text-xs text-muted">
           {busy ? "Processing" : "PDF only"}
         </span>
       </div>
-      <label className="mt-6 flex cursor-pointer items-center justify-center rounded-2xl border border-dashed border-slate-500 px-4 py-7 text-sm font-semibold text-slate-200 transition hover:border-violet-300 hover:bg-white/5">
+      <label className="mt-6 flex cursor-pointer items-center justify-center rounded-md border border-dashed border-border px-4 py-7 text-sm font-semibold text-muted transition hover:border-accent hover:bg-accent/10 focus-within:ring-2 focus-within:ring-accent/30">
         <input className="sr-only" type="file" accept="application/pdf,.pdf" onChange={handleChange} disabled={busy} />
         {busy ? "Extracting and indexing..." : "Choose a PDF to upload"}
       </label>
-      {message && <p className="mt-3 text-sm text-slate-300">{message}</p>}
+      {message && <p className="mt-3 text-sm text-muted">{message}</p>}
     </section>
   );
 }

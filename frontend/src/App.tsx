@@ -5,6 +5,8 @@ import { EvaluationPanel } from "./components/EvaluationPanel";
 import { MarkdownContent } from "./components/MarkdownContent";
 import { SourceCard } from "./components/SourceCard";
 import { UploadPanel } from "./components/UploadPanel";
+import { AppShell, type ShellSection } from "./components/AppShell";
+import { DocumentsPage, EvaluationsPage, OverviewPage, SettingsPage, SystemPage } from "./components/SectionPages";
 import type { Document, DocumentStatus, EvaluationMetrics, IndexStatus, QAResponse } from "./types";
 
 export default function App() {
@@ -22,6 +24,7 @@ export default function App() {
   const [metrics, setMetrics] = useState<EvaluationMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [metricsError, setMetricsError] = useState("");
+  const [activeSection, setActiveSection] = useState<ShellSection>("Research");
 
   const refreshManagement = useCallback(async () => {
     const [loadedDocuments, loadedIndexStatus] = await Promise.all([getDocuments(), getIndexStatus()]);
@@ -111,25 +114,31 @@ export default function App() {
 
   const apiMissing = error === "VITE_API_BASE_URL is not configured.";
   return (
-    <main className="min-h-screen bg-mist text-ink">
-      <div className="mx-auto w-full max-w-7xl overflow-hidden px-4 py-6 sm:px-8 lg:py-12">
+    <AppShell activeSection={activeSection} onNavigate={setActiveSection}>
+      {activeSection === "Overview" && <OverviewPage documents={documents} indexStatus={indexStatus} onNavigate={setActiveSection} />}
+      {activeSection === "Documents" && <DocumentsPage><DocumentPanel documents={documents} indexStatus={indexStatus} busy={managementBusy} message={managementMessage} error={managementError} onDelete={handleDelete} onRebuild={handleRebuild} /></DocumentsPage>}
+      {activeSection === "Evaluations" && <EvaluationsPage metrics={metrics} loading={metricsLoading} error={metricsError} />}
+      {activeSection === "System" && <SystemPage indexStatus={indexStatus} />}
+      {activeSection === "Settings" && <SettingsPage />}
+      {activeSection === "Research" && (
+      <div className="overflow-hidden">
         <header className="mb-8 flex flex-col justify-between gap-6 sm:mb-10 sm:flex-row sm:items-end">
           <div>
             <p className="text-sm font-bold uppercase tracking-[0.25em] text-violet">RAGScope</p>
             <h1 className="mt-3 max-w-3xl text-4xl font-bold tracking-tight sm:text-6xl">Ask your documents with evidence.</h1>
-            <p className="mt-4 max-w-2xl text-base leading-7 text-slate-600">A transparent workspace for grounded answers, hybrid retrieval, and source-level inspection.</p>
+            <p className="mt-4 max-w-2xl text-base leading-7 text-muted">A transparent workspace for grounded answers, hybrid retrieval, and source-level inspection.</p>
           </div>
-          <div className="w-fit rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm">
-            <span className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-400" />
+          <div className="w-fit rounded-md border border-border bg-surface px-4 py-3 text-sm shadow-card">
+            <span className="mr-2 inline-block h-2 w-2 rounded-full bg-success" />
             Hybrid retrieval
           </div>
         </header>
 
-        <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
+        <div className="grid gap-6 lg:grid-cols-[minmax(280px,0.32fr)_minmax(0,0.68fr)]">
           <div className="space-y-6">
             <UploadPanel onUploaded={handleUpload} />
             {document && (
-              <div className="rounded-3xl border border-emerald-100 bg-emerald-50 p-5 text-sm text-emerald-900">
+              <div className="rounded-lg border border-success/20 bg-success/10 p-5 text-sm text-success">
                 <p className="font-semibold">{document.filename}</p>
                 <p className="mt-1">{document.page_count} pages · {document.chunk_count} indexed chunks · {document.status}</p>
               </div>
@@ -138,31 +147,31 @@ export default function App() {
             <EvaluationPanel result={metrics} loading={metricsLoading} error={metricsError} />
           </div>
 
-          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
+          <section className="rounded-lg border border-border bg-surface p-5 shadow-card sm:p-7">
             <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
               <div>
                 <p className="text-xs font-bold uppercase tracking-[0.2em] text-violet">Workspace</p>
                 <h2 className="mt-2 text-2xl font-semibold">Question answering</h2>
               </div>
-              <label className="text-left text-xs text-slate-500 sm:text-right">
+              <label className="text-left text-xs text-muted sm:text-right">
                 Sources
-                <select className="mt-1 block rounded-lg border border-slate-200 px-2 py-1 text-sm text-ink" value={topK} onChange={(event) => setTopK(Number(event.target.value))}>
+                <select className="mt-1 block rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" value={topK} onChange={(event) => setTopK(Number(event.target.value))}>
                   {[3, 5, 8, 10].map((value) => <option key={value} value={value}>{value}</option>)}
                 </select>
               </label>
             </div>
             <form className="mt-6 flex flex-col gap-3 sm:flex-row" onSubmit={submitQuestion}>
-              <input className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-mist px-4 py-3 outline-none transition focus:border-violet focus:ring-2 focus:ring-violet/20" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to learn?" aria-label="Question" />
-              <button className="rounded-2xl bg-violet px-5 py-3 font-semibold text-white transition hover:bg-indigo-600 disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} type="submit">{busy ? "Searching..." : "Ask"}</button>
+              <input className="min-w-0 flex-1 rounded-md border border-border bg-surface px-4 py-3 text-ink outline-none transition placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/20" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to learn?" aria-label="Question" />
+              <button className="rounded-md bg-accent px-5 py-3 font-semibold text-white transition hover:bg-accent-strong focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50" disabled={busy} type="submit">{busy ? "Searching..." : "Ask"}</button>
             </form>
-            {apiMissing && <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Configure VITE_API_BASE_URL in frontend/.env before using the API.</p>}
-            {error && !apiMissing && <p className="mt-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
-            {!answer && !error && <div className="mt-12 rounded-2xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">Upload a PDF, then ask a question to see a grounded answer and its sources.</div>}
+            {apiMissing && <p className="mt-4 rounded-md border border-warning/20 bg-warning/10 p-3 text-sm text-warning">Configure VITE_API_BASE_URL in frontend/.env before using the API.</p>}
+            {error && !apiMissing && <p className="mt-4 rounded-md border border-error/20 bg-error/10 p-3 text-sm text-error">{error}</p>}
+            {!answer && !error && <div className="mt-12 rounded-md border border-dashed border-border p-8 text-center text-sm text-muted">Upload a PDF, then ask a question to see a grounded answer and its sources.</div>}
             {answer && (
               <div className="mt-8">
-                  <div className="rounded-2xl bg-ink p-5 text-base leading-7 text-white"><MarkdownContent content={answer.answer} /></div>
+                  <div className="rounded-lg bg-surface-subtle p-5 text-base leading-7 text-ink"><MarkdownContent content={answer.answer} /></div>
                 <div className="mt-6">
-                  <h3 className="mb-3 font-semibold">Retrieved passages <span className="font-normal text-slate-400">({answer.sources.length})</span></h3>
+                  <h3 className="mb-3 font-semibold">Retrieved passages <span className="font-normal text-muted">({answer.sources.length})</span></h3>
                   <div className="space-y-3">{answer.sources.map((source) => <SourceCard key={source.source_id} source={source} />)}</div>
                 </div>
               </div>
@@ -170,6 +179,7 @@ export default function App() {
           </section>
         </div>
       </div>
-    </main>
+      )}
+    </AppShell>
   );
 }

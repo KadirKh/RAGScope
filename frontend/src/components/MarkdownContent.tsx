@@ -4,7 +4,7 @@ function inlineMarkdown(value: string): ReactNode[] {
   const parts = value.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]*\))/g);
   return parts.map((part, index) => {
     if (part.startsWith("`") && part.endsWith("`")) {
-      return <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[0.9em] text-violet" key={index}>{part.slice(1, -1)}</code>;
+      return <code className="rounded bg-accent/10 px-1.5 py-0.5 text-[0.9em] text-accent" key={index}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**")) {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
@@ -17,7 +17,7 @@ function inlineMarkdown(value: string): ReactNode[] {
       try {
         const url = new URL(link[2], window.location.origin);
         if (url.protocol === "http:" || url.protocol === "https:") {
-          return <a className="font-semibold text-violet underline underline-offset-2" href={url.toString()} key={index} rel="noreferrer" target="_blank">{link[1]}</a>;
+          return <a className="font-semibold text-accent underline underline-offset-2" href={url.toString()} key={index} rel="noreferrer" target="_blank">{link[1]}</a>;
         }
       } catch {
         return <span key={index}>{link[1]}</span>;

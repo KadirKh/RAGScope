@@ -5,7 +5,11 @@ import * as api from "./api";
 
 vi.mock("./api", () => ({
   askQuestion: vi.fn(),
+  getDocuments: vi.fn(),
+  getIndexStatus: vi.fn(),
   getEvaluationMetrics: vi.fn(),
+  getHealth: vi.fn(),
+  getReady: vi.fn(),
   uploadDocument: vi.fn(),
 }));
 
@@ -19,6 +23,17 @@ describe("App", () => {
       message: "Metrics loaded",
       metrics: { recall: 0.875 },
     });
+    mockedApi.getDocuments.mockResolvedValue([]);
+    mockedApi.getIndexStatus.mockResolvedValue({
+      ready: true,
+      dense_status: "ready",
+      bm25_status: "ready",
+      active_generation_id: "generation",
+      persisted_chunk_count: 0,
+      indexed_chunk_count: 0,
+      operation_in_progress: false,
+      error: null,
+    });
   });
 
   it("renders the question workspace and evaluation metrics", async () => {
@@ -27,6 +42,43 @@ describe("App", () => {
     expect(screen.getByText("Question answering")).toBeInTheDocument();
     expect(screen.getByText("Add a PDF knowledge source")).toBeInTheDocument();
     expect(await screen.findByText("0.875")).toBeInTheDocument();
+  });
+
+  it("navigates to the API-backed overview", async () => {
+    mockedApi.getDocuments.mockResolvedValue([{
+      document_id: "doc-1",
+      filename: "research.pdf",
+      status: "processed",
+      page_count: 2,
+      chunk_count: 4,
+      size_bytes: 1024,
+      created_at: "2026-01-01",
+      updated_at: "2026-01-01",
+    }]);
+    mockedApi.getIndexStatus.mockResolvedValue({
+      ready: true,
+      dense_status: "ready",
+      bm25_status: "ready",
+      active_generation_id: "generation",
+      persisted_chunk_count: 4,
+      indexed_chunk_count: 4,
+      operation_in_progress: false,
+      error: null,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    expect(await screen.findByText("Your research workspace")).toBeInTheDocument();
+    expect(screen.getByText("research.pdf")).toBeInTheDocument();
+    expect(screen.getByText("Knowledge base")).toBeInTheDocument();
+  });
+
+  it("navigates between sections without losing the active state", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Documents" }));
+    expect(await screen.findByRole("heading", { name: "Document library" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Documents", current: "page" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Research" }));
+    expect(await screen.findByRole("heading", { name: "Question answering" })).toBeInTheDocument();
   });
 
   it("shows a validation error for a blank question", async () => {
