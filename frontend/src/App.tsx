@@ -6,7 +6,8 @@ import { MarkdownContent } from "./components/MarkdownContent";
 import { SourceCard } from "./components/SourceCard";
 import { UploadPanel } from "./components/UploadPanel";
 import { AppShell, type ShellSection } from "./components/AppShell";
-import { DocumentsPage, EvaluationsPage, OverviewPage, SettingsPage, SystemPage } from "./components/SectionPages";
+import { EvaluationsPage, OverviewPage, SettingsPage, SystemPage } from "./components/SectionPages";
+import { DocumentsPage } from "./components/DocumentsPage";
 import type { Document, DocumentStatus, EvaluationMetrics, IndexStatus, QAResponse } from "./types";
 
 export default function App() {
@@ -74,8 +75,8 @@ export default function App() {
     setManagementMessage(`${uploaded.filename} is ready with ${uploaded.chunk_count} chunks.`);
     try {
       await refreshManagement();
-    } catch (reason) {
-      setManagementError(displayError(reason, "Document status could not be refreshed."));
+    } catch {
+      // The upload result remains visible even if the follow-up refresh fails.
     }
   }
 
@@ -116,7 +117,7 @@ export default function App() {
   return (
     <AppShell activeSection={activeSection} onNavigate={setActiveSection}>
       {activeSection === "Overview" && <OverviewPage documents={documents} indexStatus={indexStatus} onNavigate={setActiveSection} />}
-      {activeSection === "Documents" && <DocumentsPage><DocumentPanel documents={documents} indexStatus={indexStatus} busy={managementBusy} message={managementMessage} error={managementError} onDelete={handleDelete} onRebuild={handleRebuild} /></DocumentsPage>}
+      {activeSection === "Documents" && <DocumentsPage documents={documents} indexStatus={indexStatus} onRefresh={refreshManagement} />}
       {activeSection === "Evaluations" && <EvaluationsPage metrics={metrics} loading={metricsLoading} error={metricsError} />}
       {activeSection === "System" && <SystemPage indexStatus={indexStatus} />}
       {activeSection === "Settings" && <SettingsPage />}

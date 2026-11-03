@@ -74,6 +74,10 @@ export function getDocuments(): Promise<Document[]> {
   return request<Document[]>("/documents");
 }
 
+export function getDocument(documentId: string): Promise<Document> {
+  return request<Document>(`/documents/${encodeURIComponent(documentId)}`);
+}
+
 export function deleteDocument(documentId: string): Promise<{ status: string; document_id: string; generation_id: string }> {
   return request(`/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
 }

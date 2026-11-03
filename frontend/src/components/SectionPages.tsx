@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { getHealth, getReady } from "../api";
 import type { Document, EvaluationMetrics, HealthStatus, IndexStatus, ReadyStatus } from "../types";
@@ -42,5 +41,4 @@ export function SystemPage({ indexStatus }: { indexStatus: IndexStatus | null })
 function StatusCard({ label, value }: { label: string; value: string }) { return <Card className="p-5"><p className="text-sm text-muted">{label}</p><p className="mt-2 text-xl font-semibold">{value}</p></Card>; }
 
 export function SettingsPage() { return <div className="space-y-6"><SectionHeader eyebrow="Settings" title="Workspace settings" description="Preferences available in this frontend." /><Card className="p-6"><SectionHeader title="Appearance" description="Use the theme control in the top navigation to switch between light and dark themes." /><p className="mt-5 text-sm text-muted">Your theme preference is stored locally in this browser. Backend credentials and provider secrets are never exposed here.</p></Card></div>; }
-export function DocumentsPage({ children }: { children: ReactNode }) { return <div className="space-y-6"><SectionHeader eyebrow="Documents" title="Document library" description="Manage the documents available to retrieval." />{children}</div>; }
 export function EvaluationsPage({ metrics, loading, error }: { metrics: EvaluationMetrics | null; loading: boolean; error: string }) { return <div className="space-y-6"><SectionHeader eyebrow="Evaluations" title="Evaluation snapshot" description="Saved retrieval and answer-quality metrics." />{loading ? <LoadingIndicator label="Loading evaluation metrics..." /> : error ? <p className="text-error" role="alert">{error}</p> : <Card className="p-6"><div className="grid gap-4 sm:grid-cols-3">{metrics?.available ? Object.entries(metrics.metrics).map(([name, value]) => <SummaryCard key={name} label={name} value={value.toFixed(3)} detail="saved metric" />) : <p className="text-sm text-muted">{metrics?.message ?? "No evaluation metrics are available."}</p>}</div></Card>}</div>; }

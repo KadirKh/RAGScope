@@ -75,7 +75,7 @@ describe("App", () => {
   it("navigates between sections without losing the active state", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Documents" }));
-    expect(await screen.findByRole("heading", { name: "Document library" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Document Library" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Documents", current: "page" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Research" }));
     expect(await screen.findByRole("heading", { name: "Question answering" })).toBeInTheDocument();
