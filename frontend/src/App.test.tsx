@@ -121,6 +121,19 @@ describe("App", () => {
           semantic_score: 0.8,
           bm25_score: 1.1,
         },
+        {
+          source_id: "S2",
+          document_id: "doc-1",
+          filename: "methods-duplicate.pdf",
+          page_number: 99,
+          chunk_id: "duplicate",
+          text: "This duplicate source identifier should not create another card.",
+          score: 0.99,
+          semantic_rank: 9,
+          bm25_rank: 9,
+          semantic_score: 0.1,
+          bm25_score: 0.1,
+        },
       ],
     });
     const scrollIntoView = vi.fn();
@@ -134,6 +147,9 @@ describe("App", () => {
 
     expect(await screen.findByRole("button", { name: "View source S1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "View source S2" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /methods\.pdf/ })).toHaveLength(1);
+    expect(screen.getByText("2 retrieved")).toBeInTheDocument();
+    expect(screen.getByText("1 document")).toBeInTheDocument();
     expect(screen.getByText("guide.pdf")).toBeInTheDocument();
     expect(screen.getByText("page 4")).toBeInTheDocument();
 
@@ -154,5 +170,22 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
 
     await waitFor(() => expect(screen.getByText("Backend unavailable")).toBeInTheDocument());
+  });
+
+  it("explains when an answer has no cited or retrieved evidence", async () => {
+    mockedApi.askQuestion.mockResolvedValue({
+      answer: "There is not enough evidence to answer this question.",
+      citations: [],
+      sources: [],
+    });
+
+    render(<App />);
+    fireEvent.change(screen.getByLabelText("Question"), { target: { value: "Unsupported question" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+
+    expect(await screen.findByText(/No source citations were returned/)).toBeInTheDocument();
+    expect(screen.getByText(/No supporting evidence was returned/)).toBeInTheDocument();
+    expect(screen.getByText("0 retrieved")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /View source/ })).not.toBeInTheDocument();
   });
 });

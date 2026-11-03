@@ -28,4 +28,22 @@ describe("SourceCard", () => {
     fireEvent.click(toggle);
     expect(screen.queryByText(source.text)).not.toBeInTheDocument();
   });
+
+  it("shows neutral fallbacks for missing metadata and preserves keyboard access", () => {
+    render(
+      <SourceCard
+        source={{ ...source, filename: null, page_number: null, chunk_id: null, text: "", score: null, semantic_score: null, bm25_score: null }}
+        cited
+      />,
+    );
+
+    const toggle = screen.getByRole("button", { name: /Unnamed document/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("page unavailable")).toBeInTheDocument();
+    fireEvent.keyDown(toggle, { key: "Enter" });
+    fireEvent.click(toggle);
+    expect(screen.getByText("No passage text was returned for this source.")).toBeInTheDocument();
+    expect(screen.getByText("Cited")).toBeInTheDocument();
+    expect(screen.getByText(/Retrieval score unavailable/)).toBeInTheDocument();
+  });
 });

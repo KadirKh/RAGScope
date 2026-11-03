@@ -26,12 +26,20 @@ describe("MarkdownContent", () => {
 
   it("makes known grouped citations individually selectable and leaves unknown citations intact", () => {
     const onCitation = vi.fn();
-    render(<MarkdownContent content="Evidence [S1, S2] and [S9]." citationIds={["S1", "S2"]} onCitation={onCitation} />);
+    render(<MarkdownContent content="Evidence [S1, S2, S2] and [S9]." citationIds={["S1", "S2"]} onCitation={onCitation} />);
 
     expect(screen.getByRole("button", { name: "View source S1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "View source S2" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "View source S2" })).toHaveLength(1);
     expect(screen.getByText("[S9]")).toBeInTheDocument();
     screen.getByRole("button", { name: "View source S2" }).click();
     expect(onCitation).toHaveBeenCalledWith("S2");
+  });
+
+  it("preserves malformed citation-like text without creating controls", () => {
+    render(<MarkdownContent content="Malformed [S1,] and [S1 S2] markers." citationIds={["S1", "S2"]} onCitation={vi.fn()} />);
+
+    expect(screen.getByText("Malformed [S1,] and [S1 S2] markers.")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 });

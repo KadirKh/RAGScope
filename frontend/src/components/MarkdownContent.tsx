@@ -16,7 +16,7 @@ function inlineMarkdown(value: string, citationIds: Set<string>, onCitation?: (c
     }
     const citation = part.match(/^\[((?:S\d+)(?:,\s*S\d+)*)\]$/);
     if (citation) {
-      const ids = citation[1].split(",").map((id) => id.trim());
+      const ids = [...new Set(citation[1].split(",").map((id) => id.trim()))];
       return (
         <span className="mx-0.5 inline-flex gap-0.5" key={index}>
           {ids.map((id) => citationIds.has(id)

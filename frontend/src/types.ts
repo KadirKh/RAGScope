@@ -1,10 +1,10 @@
 export type Source = {
   source_id: string;
   document_id: string;
-  filename: string;
-  page_number: number;
-  chunk_id: string;
-  text: string;
+  filename: string | null;
+  page_number: number | null;
+  chunk_id: string | null;
+  text: string | null;
   score: number | null;
   semantic_rank: number | null;
   bm25_rank: number | null;

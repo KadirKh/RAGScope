@@ -6,6 +6,8 @@ import { SourceCard } from "./SourceCard";
 import { Badge, Button, Card, LoadingIndicator, SectionHeader } from "./ui";
 
 type Props = { documents: Document[]; indexStatus: IndexStatus | null; onNavigate: (section: "Documents") => void };
+type EvidenceGroup = { documentId: string; filename: string; sources: QAResponse["sources"] };
+type EvidenceModel = { sources: QAResponse["sources"]; citedIds: Set<string>; groups: EvidenceGroup[] };
 
 export function ResearchPage({ documents, indexStatus, onNavigate }: Props) {
   const [question, setQuestion] = useState("");
@@ -17,7 +19,25 @@ export function ResearchPage({ documents, indexStatus, onNavigate }: Props) {
   const [history, setHistory] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const sourceRefs = useRef(new Map<string, HTMLElement>());
-  const sourceIds = useMemo(() => answer?.sources.map((source) => source.source_id) ?? [], [answer]);
+  const evidence = useMemo(() => {
+    if (!answer) return { sources: [], citedIds: new Set<string>(), groups: [] } satisfies EvidenceModel;
+    const sourceMap = new Map<string, QAResponse["sources"][number]>();
+    answer.sources.forEach((source) => {
+      if (!sourceMap.has(source.source_id)) sourceMap.set(source.source_id, source);
+    });
+    const sources = [...sourceMap.values()];
+    const sourceIds = new Set(sources.map((source) => source.source_id));
+    const citedIds = new Set(answer.citations.filter((citation) => sourceIds.has(citation)));
+    const groups = [...new Map(sources.map((source) => [
+      source.document_id,
+      {
+        documentId: source.document_id,
+        filename: source.filename ?? "Unnamed document",
+        sources: sources.filter((candidate) => candidate.document_id === source.document_id),
+      },
+    ])).values()];
+    return { sources, citedIds, groups };
+  }, [answer]);
   const retrievalUnavailable = indexStatus !== null && !indexStatus.ready;
 
   function displayError(reason: unknown) {
@@ -65,11 +85,12 @@ export function ResearchPage({ documents, indexStatus, onNavigate }: Props) {
       </Card>
       {!answer && !busy && !error && <Card className="p-8 text-center"><h2 className="text-lg font-semibold">{documents.length ? "Your answer will appear here" : "Add documents to begin researching"}</h2><p className="mx-auto mt-2 max-w-xl text-sm text-muted">{documents.length ? "Ask a focused question and RAGScope will return an answer with inspectable evidence." : "Upload a PDF in the Document Library, then return here to ask grounded questions."}</p>{!documents.length && <Button className="mt-5" onClick={() => onNavigate("Documents")}>Go to Document Library</Button>}</Card>}
       {busy && <Card className="p-8 text-center"><LoadingIndicator label="Searching documents and generating an answer..." /></Card>}
-      {answer && <AnswerPanel answer={answer} selectedSource={selectedSource} sourceIds={sourceIds} onCitation={navigateToSource} sourceRefs={sourceRefs} />}
+      {answer && <AnswerPanel answer={answer} evidence={evidence} selectedSource={selectedSource} onCitation={navigateToSource} sourceRefs={sourceRefs} />}
     </div>
   );
 }
 
-function AnswerPanel({ answer, selectedSource, sourceIds, onCitation, sourceRefs }: { answer: QAResponse; selectedSource: string | null; sourceIds: string[]; onCitation: (id: string) => void; sourceRefs: React.MutableRefObject<Map<string, HTMLElement>> }) {
-  return <div className="space-y-5"><Card className="p-5 sm:p-8"><SectionHeader eyebrow="Answer" title="Grounded response" /><div className="prose-like mt-5 max-w-4xl text-base leading-7"><MarkdownContent content={answer.answer} citationIds={sourceIds} onCitation={onCitation} /></div></Card><section aria-labelledby="evidence-heading"><div className="mb-4 flex items-end justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Evidence</p><h2 id="evidence-heading" className="mt-1 text-xl font-semibold">Sources</h2></div><span className="text-sm text-muted">{answer.sources.length} retrieved</span></div>{answer.sources.length ? <div className="space-y-3">{answer.sources.map((source) => <SourceCard key={source.source_id} source={source} selected={source.source_id === selectedSource} onSelect={() => onCitation(source.source_id)} evidenceRef={(element) => { if (element) sourceRefs.current.set(source.source_id, element); else sourceRefs.current.delete(source.source_id); }} />)}</div> : <Card className="p-6 text-sm text-muted">No supporting evidence was returned for this question.</Card>}</section></div>;
+function AnswerPanel({ answer, evidence, selectedSource, onCitation, sourceRefs }: { answer: QAResponse; evidence: EvidenceModel; selectedSource: string | null; onCitation: (id: string) => void; sourceRefs: React.MutableRefObject<Map<string, HTMLElement>> }) {
+  const hasCitations = evidence.citedIds.size > 0;
+  return <div className="space-y-5"><Card className="p-5 sm:p-8"><SectionHeader eyebrow="Answer" title="Grounded response" /><div className="prose-like mt-5 max-w-4xl text-base leading-7"><MarkdownContent content={answer.answer} citationIds={[...evidence.citedIds]} onCitation={onCitation} /></div>{!hasCitations && <p className="mt-5 rounded-md border border-warning/20 bg-warning/10 p-3 text-sm text-warning">No source citations were returned for this answer. Review it as unsupported unless the response clearly states that evidence was insufficient.</p>}</Card><section aria-labelledby="evidence-heading"><div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Evidence</p><h2 id="evidence-heading" className="mt-1 text-xl font-semibold">Sources</h2></div><div className="text-sm text-muted"><span>{evidence.sources.length} retrieved</span><span className="mx-2">·</span><span>{evidence.groups.length} {evidence.groups.length === 1 ? "document" : "documents"}</span></div></div>{evidence.sources.length ? <div className="space-y-5">{evidence.groups.map((group) => <div key={group.documentId} className="space-y-3"><h3 className="text-sm font-semibold text-ink">{group.filename}</h3>{group.sources.map((source) => <SourceCard key={source.source_id} source={source} cited={evidence.citedIds.has(source.source_id)} selected={source.source_id === selectedSource} onSelect={() => onCitation(source.source_id)} evidenceRef={(element) => { if (element) sourceRefs.current.set(source.source_id, element); else sourceRefs.current.delete(source.source_id); }} />)}</div>)}</div> : <Card className="p-6 text-sm text-muted">No supporting evidence was returned for this question. The answer may be an abstention or may require a more specific question.</Card>}</section></div>;
 }
