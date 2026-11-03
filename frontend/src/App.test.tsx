@@ -36,12 +36,12 @@ describe("App", () => {
     });
   });
 
-  it("renders the question workspace and evaluation metrics", async () => {
+  it("renders the research workspace", async () => {
     render(<App />);
 
-    expect(screen.getByText("Question answering")).toBeInTheDocument();
-    expect(screen.getByText("Add a PDF knowledge source")).toBeInTheDocument();
-    expect(await screen.findByText("0.875")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Research" })).toBeInTheDocument();
+    expect(screen.getByText("Ask your documents")).toBeInTheDocument();
+    expect(await screen.findByText("Add documents to begin researching")).toBeInTheDocument();
   });
 
   it("navigates to the API-backed overview", async () => {
@@ -78,23 +78,22 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "Document Library" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Documents", current: "page" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Research" }));
-    expect(await screen.findByRole("heading", { name: "Question answering" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Research" })).toBeInTheDocument();
   });
 
   it("shows a validation error for a blank question", async () => {
     render(<App />);
 
-    await screen.findByText("0.875");
     fireEvent.submit(screen.getByRole("button", { name: "Ask" }).closest("form")!);
 
     expect(screen.getByText("Enter a question before searching.")).toBeInTheDocument();
     expect(mockedApi.askQuestion).not.toHaveBeenCalled();
   });
 
-  it("renders a mocked answer and expandable source citation", async () => {
+  it("navigates citations to the matching evidence and expands the source", async () => {
     mockedApi.askQuestion.mockResolvedValue({
-      answer: "RAGScope uses hybrid retrieval. [S1]",
-      citations: ["S1"],
+      answer: "RAGScope uses hybrid retrieval. [S1, S2] and [S9].",
+      citations: ["S1", "S2"],
       sources: [
         {
           source_id: "S1",
@@ -109,8 +108,23 @@ describe("App", () => {
           semantic_score: 0.9,
           bm25_score: 1.2,
         },
+        {
+          source_id: "S2",
+          document_id: "doc-1",
+          filename: "methods.pdf",
+          page_number: 8,
+          chunk_id: "doc-1-p8-c0",
+          text: "The methods section describes the retrieval pipeline.",
+          score: 0.02,
+          semantic_rank: 2,
+          bm25_rank: 2,
+          semantic_score: 0.8,
+          bm25_score: 1.1,
+        },
       ],
     });
+    const scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
 
     render(<App />);
     fireEvent.change(screen.getByLabelText("Question"), {
@@ -118,12 +132,18 @@ describe("App", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
 
-    expect(await screen.findByText("RAGScope uses hybrid retrieval. [S1]")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "View source S1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View source S2" })).toBeInTheDocument();
     expect(screen.getByText("guide.pdf")).toBeInTheDocument();
     expect(screen.getByText("page 4")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /guide\.pdf/ }));
-    expect(screen.getByText("Hybrid retrieval combines dense and keyword search.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View source S2" }));
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+    expect(screen.getByRole("button", { name: /methods\.pdf/ }).closest("article")).toHaveClass("border-accent");
+    fireEvent.click(screen.getByRole("button", { name: /methods\.pdf/ }));
+    expect(screen.getByText("The methods section describes the retrieval pipeline.")).toBeInTheDocument();
+    expect(screen.getByText("[S9]")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View source S9" })).not.toBeInTheDocument();
   });
 
   it("renders an API failure", async () => {

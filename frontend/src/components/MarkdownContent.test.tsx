@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 
 describe("MarkdownContent", () => {
@@ -22,5 +22,16 @@ describe("MarkdownContent", () => {
 
     expect(screen.getByText("unsafe").tagName).toBe("SPAN");
     expect(document.querySelector("a")).not.toBeInTheDocument();
+  });
+
+  it("makes known grouped citations individually selectable and leaves unknown citations intact", () => {
+    const onCitation = vi.fn();
+    render(<MarkdownContent content="Evidence [S1, S2] and [S9]." citationIds={["S1", "S2"]} onCitation={onCitation} />);
+
+    expect(screen.getByRole("button", { name: "View source S1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View source S2" })).toBeInTheDocument();
+    expect(screen.getByText("[S9]")).toBeInTheDocument();
+    screen.getByRole("button", { name: "View source S2" }).click();
+    expect(onCitation).toHaveBeenCalledWith("S2");
   });
 });

@@ -1,15 +1,16 @@
 import { useState } from "react";
+import type { Ref } from "react";
 import type { Source } from "../types";
 
-type Props = { source: Source };
+type Props = { source: Source; selected?: boolean; onSelect?: () => void; evidenceRef?: Ref<HTMLElement> };
 
-export function SourceCard({ source }: Props) {
+export function SourceCard({ source, selected = false, onSelect, evidenceRef }: Props) {
   const [expanded, setExpanded] = useState(false);
   return (
-    <article className="rounded-lg border border-border bg-surface p-4 shadow-card">
+    <article ref={evidenceRef} id={`source-${source.source_id}`} className={`rounded-lg border bg-surface p-4 shadow-card transition-colors ${selected ? "border-accent ring-2 ring-accent/20" : "border-border"}`}>
       <button
         className="flex w-full items-start justify-between gap-4 text-left"
-        onClick={() => setExpanded((value) => !value)}
+        onClick={() => { setExpanded((value) => !value); onSelect?.(); }}
         aria-expanded={expanded}
       >
         <span>
