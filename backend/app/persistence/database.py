@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @contextmanager
@@ -72,6 +72,7 @@ def initialize_schema(database_path: str | Path) -> None:
 
             CREATE TABLE IF NOT EXISTS index_manifests (
                 generation_id TEXT PRIMARY KEY,
+                owner_id TEXT REFERENCES users(id),
                 status TEXT NOT NULL CHECK (
                     status IN ('staged', 'active', 'retired', 'invalid')
                 ),
@@ -90,6 +91,8 @@ def initialize_schema(database_path: str | Path) -> None:
                 ON documents(status);
             CREATE INDEX IF NOT EXISTS idx_chunks_document
                 ON chunks(document_id);
+            CREATE INDEX IF NOT EXISTS idx_index_manifests_owner_status
+                ON index_manifests(owner_id, status);
 
             """,
         )
@@ -107,6 +110,14 @@ def initialize_schema(database_path: str | Path) -> None:
         }
         if "owner_id" not in columns:
             connection.execute("ALTER TABLE documents ADD COLUMN owner_id TEXT REFERENCES users(id)")
+        manifest_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(index_manifests)").fetchall()
+        }
+        if "owner_id" not in manifest_columns:
+            connection.execute(
+                "ALTER TABLE index_manifests ADD COLUMN owner_id TEXT REFERENCES users(id)"
+            )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id)"
         )

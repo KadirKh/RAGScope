@@ -20,6 +20,7 @@ def isolate_application_storage(
     previous_repository = app.state.persistence
     previous_status = app.state.document_status
     previous_user_retrievers = app.state.user_retrievers
+    previous_user_operation_locks = app.state.user_operation_locks
     previous_test_user_id = getattr(app.state, "test_user_id", None)
 
     monkeypatch.setattr(main_module, "DATA_DIR", isolated_data_dir)
@@ -33,6 +34,7 @@ def isolate_application_storage(
     app.state.persistence = DocumentRepository(isolated_database_path)
     app.state.document_status = {}
     app.state.user_retrievers = {}
+    app.state.user_operation_locks = {}
     app.state.test_user_id = None
 
     assert app.state.persistence.database_path != main_module.SETTINGS.resolved_database_path
@@ -44,6 +46,7 @@ def isolate_application_storage(
         app.state.persistence = previous_repository
         app.state.document_status = previous_status
         app.state.user_retrievers = previous_user_retrievers
+        app.state.user_operation_locks = previous_user_operation_locks
         app.state.test_user_id = previous_test_user_id
 
 

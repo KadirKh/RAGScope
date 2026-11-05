@@ -211,6 +211,9 @@ def _reset_and_index(chunks: list, retriever: HybridSearch) -> None:
 
 
 def _rebuild_indexes_locked(repository: DocumentRepository) -> str | None:
+    owner_id = getattr(app.state, "rebuild_owner_id", None)
+    if owner_id is not None:
+        return _rebuild_user_index_locked(owner_id)
     retriever = app.state.rag_pipeline.retriever
     if not isinstance(retriever, HybridSearch):
         raise IndexPersistenceError("Configured retriever does not support persistence")
@@ -252,18 +255,56 @@ def _user_retriever(user_id: str) -> HybridSearch:
         retriever = HybridSearch(
             semantic_search=SemanticSearch(encoder=encoder),
         )
+        chunks = app.state.persistence.all_active_chunks_for_user(user_id)
+        IndexGenerationStore(DATA_DIR, app.state.persistence, user_id).restore_or_rebuild(
+            retriever, chunks
+        )
         retrievers[user_id] = retriever
     elif not isinstance(retriever, HybridSearch):
         return retriever
+    return retriever
+
+
+def _user_lock(user_id: str) -> threading.RLock:
+    locks: dict[str, threading.RLock] = app.state.user_operation_locks
+    with app.state.user_operation_locks_guard:
+        return locks.setdefault(user_id, threading.RLock())
+
+
+def _rebuild_user_index_locked(user_id: str) -> str | None:
+    base = app.state.rag_pipeline.retriever
+    encoder = base.semantic_search.encoder if isinstance(base, HybridSearch) else None
+    retriever = HybridSearch(semantic_search=SemanticSearch(encoder=encoder))
     chunks = app.state.persistence.all_active_chunks_for_user(user_id)
-    retriever.semantic_search.store._index = faiss.IndexFlatIP(
-        retriever.semantic_search.store.dimension
-    )
-    retriever.semantic_search.store._chunks = []
-    retriever.bm25_retriever._replace_chunks([])
     if chunks:
         retriever.index_chunks(chunks)
-    return retriever
+    else:
+        retriever.semantic_search._load_index(
+            faiss.IndexFlatIP(retriever.semantic_search.store.dimension), []
+        )
+        retriever.bm25_retriever._replace_chunks([])
+    store = IndexGenerationStore(DATA_DIR, app.state.persistence, user_id)
+    if chunks:
+        store.save_generation(retriever, chunks)
+    else:
+        manifest = app.state.persistence.active_index_manifest(user_id)
+        if manifest is not None:
+            app.state.persistence.mark_index_manifest_invalid(
+                manifest.generation_id, "No active chunks", user_id
+            )
+    app.state.user_retrievers[user_id] = retriever
+    users = app.state.persistence.list_users()
+    base = app.state.rag_pipeline.retriever
+    if isinstance(base, HybridSearch):
+        if len(users) == 1:
+            _restore_retriever(base, _retriever_snapshot(retriever))
+        else:
+            _reset_and_index([], base)
+    return (
+        app.state.persistence.active_index_manifest(user_id).generation_id
+        if app.state.persistence.active_index_manifest(user_id) is not None
+        else None
+    )
 
 
 def _generation_status() -> tuple[bool, str | None]:
@@ -294,12 +335,13 @@ def _active_generation_is_valid(
     repository: DocumentRepository,
     retriever: object,
     chunks: list,
+    owner_id: str | None = None,
 ) -> bool:
     if not chunks:
         return True
     if not isinstance(retriever, HybridSearch):
         return False
-    manifest = repository.active_index_manifest()
+    manifest = repository.active_index_manifest(owner_id)
     if manifest is None:
         return False
     try:
@@ -367,7 +409,6 @@ def _recover_persisted_documents_locked() -> None:
     repository.initialize()
     statuses: dict[str, DocumentStatusResponse] = {}
     retriever = app.state.rag_pipeline.retriever
-    recoverable_chunks = []
     processing_documents: list[str] = []
     for document in repository.list_all():
         if document.status in {"failed", "deleted"}:
@@ -394,20 +435,29 @@ def _recover_persisted_documents_locked() -> None:
                     chunks,
                     page_count=len(pages),
                 )
-            recoverable_chunks.extend(chunks)
             if document.status == "processing":
                 processing_documents.append(document.document_id)
         except (OSError, ValueError, RuntimeError):
             repository.mark_failed(document.document_id, "Document recovery failed")
     try:
-        if isinstance(retriever, HybridSearch):
-            IndexGenerationStore(DATA_DIR, repository).restore_or_rebuild(
-                retriever, recoverable_chunks
-            )
-            for document_id in processing_documents:
-                repository.mark_processed(document_id)
-        else:
+        if not isinstance(retriever, HybridSearch):
             raise IndexPersistenceError("Configured retriever does not support persistence")
+        app.state.user_retrievers = {}
+        users = repository.list_users()
+        for user in users:
+            user_retriever = HybridSearch(
+                semantic_search=SemanticSearch(encoder=retriever.semantic_search.encoder),
+            )
+            IndexGenerationStore(DATA_DIR, repository, user.user_id).restore_or_rebuild(
+                user_retriever, repository.all_active_chunks_for_user(user.user_id)
+            )
+            app.state.user_retrievers[user.user_id] = user_retriever
+        if len(users) == 1:
+            _restore_retriever(retriever, _retriever_snapshot(app.state.user_retrievers[users[0].user_id]))
+        else:
+            _reset_and_index([], retriever)
+        for document_id in processing_documents:
+            repository.mark_processed(document_id)
     except (IndexPersistenceError, OSError, ValueError, RuntimeError):
         logger.exception("Persistent retrieval recovery failed")
         app.state.retrieval_ready = False
@@ -468,6 +518,8 @@ app.state.startup_error: str | None = None
 app.state.index_operation_in_progress = False
 app.state.index_operation_lock = threading.RLock()
 app.state.user_retrievers: dict[str, object] = {}
+app.state.user_operation_locks: dict[str, threading.RLock] = {}
+app.state.user_operation_locks_guard = threading.RLock()
 
 
 if __name__ == "__main__":
@@ -561,7 +613,7 @@ def ready() -> ReadyResponse:
 
 @app.post("/documents/upload", response_model=DocumentUploadResponse)
 async def upload_document(file: UploadFile, user_id: str = Depends(current_user)) -> DocumentUploadResponse:
-    with app.state.index_operation_lock:
+    with _user_lock(user_id):
         _require_user(user_id)
         return await _upload_document_locked(file, user_id)
 
@@ -608,24 +660,16 @@ async def _upload_document_locked(file: UploadFile, owner_id: str) -> DocumentUp
         if not chunks:
             raise ValueError("The PDF did not contain extractable text")
         repository.store_chunks(document_id, chunks, page_count=len(pages))
-        retriever = app.state.rag_pipeline.retriever
-        snapshot = _retriever_snapshot(retriever)
-        try:
-            retriever.index_chunks(chunks)
-            repository.mark_processed(document_id)
-            if isinstance(retriever, HybridSearch):
-                IndexGenerationStore(DATA_DIR, repository).save_generation(
-                    retriever, list(retriever.semantic_search.store._chunks)
-                )
-        except Exception:
-            _restore_retriever(retriever, snapshot)
-            raise
+        compatibility_retriever = app.state.rag_pipeline.retriever
+        if not isinstance(compatibility_retriever, HybridSearch):
+            compatibility_retriever.index_chunks(chunks)
+        repository.mark_processed(document_id)
+        _rebuild_user_index_locked(owner_id)
         persisted = repository.get(document_id)
         if persisted is None:
             raise RuntimeError("Document persistence failed")
         status = _status_response(persisted)
         app.state.document_status[document_id] = status
-        app.state.user_retrievers.pop(owner_id, None)
         return DocumentUploadResponse(**status.model_dump())
     except HTTPException:
         if repository.get(document_id) is not None:
@@ -668,7 +712,7 @@ def document_status(document_id: str, user_id: str = Depends(current_user)) -> D
 
 @app.delete("/documents/{document_id}")
 def delete_document(document_id: str, user_id: str = Depends(current_user)) -> dict[str, str]:
-    with app.state.index_operation_lock:
+    with _user_lock(user_id):
         repository: DocumentRepository = app.state.persistence
         document = repository.get(document_id)
         if document is None or document.owner_id != user_id:
@@ -677,7 +721,9 @@ def delete_document(document_id: str, user_id: str = Depends(current_user)) -> d
             removed = repository.delete_document(document_id)
             if removed is None:
                 raise HTTPException(status_code=404, detail="Document not found")
+            app.state.rebuild_owner_id = user_id
             generation_id = _rebuild_indexes_locked(repository)
+            app.state.rebuild_owner_id = None
             path = _safe_document_path(removed)
             if path.exists():
                 path.unlink()
@@ -692,6 +738,7 @@ def delete_document(document_id: str, user_id: str = Depends(current_user)) -> d
         except HTTPException:
             raise
         except Exception as exc:
+            app.state.rebuild_owner_id = None
             _set_retrieval_failure("Document deletion recovery failed")
             logger.exception("Document deletion recovery failed: category=%s", type(exc).__name__)
             raise HTTPException(status_code=503, detail="Document deletion could not be completed") from exc
@@ -699,12 +746,12 @@ def delete_document(document_id: str, user_id: str = Depends(current_user)) -> d
 
 @app.post("/indexes/rebuild", response_model=IndexRebuildResponse)
 def rebuild_indexes(user_id: str = Depends(current_user)) -> IndexRebuildResponse:
-    with app.state.index_operation_lock:
+    with _user_lock(user_id):
         _require_user(user_id)
         app.state.index_operation_in_progress = True
         try:
+            generation_id = _rebuild_user_index_locked(user_id)
             retriever = _user_retriever(user_id)
-            generation_id = None
             count = len(retriever.semantic_search.store)
             return IndexRebuildResponse(
                 status="ready",
@@ -727,10 +774,11 @@ def index_status(user_id: str = Depends(current_user)) -> IndexStatusResponse:
     try:
         _require_user(user_id)
         persisted_chunks = repository.all_active_chunks_for_user(user_id)
-        manifest = repository.active_index_manifest()
+        manifest = repository.active_index_manifest(user_id)
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Retrieval status is unavailable") from None
-    retriever = _user_retriever(user_id)
+    with _user_lock(user_id):
+        retriever = _user_retriever(user_id)
     persisted_count = len(persisted_chunks)
     indexed_count = 0
     if isinstance(retriever, HybridSearch):
@@ -745,8 +793,9 @@ def index_status(user_id: str = Depends(current_user)) -> IndexStatusResponse:
     generation_valid = (
         _active_generation_is_valid(
             repository,
-            app.state.rag_pipeline.retriever,
+            retriever,
             persisted_chunks,
+            user_id,
         )
         if manifest_matches_scope
         else True
@@ -757,6 +806,12 @@ def index_status(user_id: str = Depends(current_user)) -> IndexStatusResponse:
         and bm25_count == persisted_count
         and generation_valid
     )
+    base_retriever = app.state.rag_pipeline.retriever
+    if consistent and len(repository.list_users()) == 1 and isinstance(base_retriever, HybridSearch):
+        consistent = (
+            len(base_retriever.semantic_search.store) == persisted_count
+            and len(base_retriever.bm25_retriever) == persisted_count
+        )
     operation_in_progress = app.state.index_operation_in_progress
     status_error = (
         "Index operation in progress"
@@ -809,7 +864,7 @@ def answer_question(request: QARequest, user_id: str = Depends(current_user)) ->
     logger.info("QA_TIMING request_id=%s event=received", request_id)
     lock_started = time.perf_counter()
     try:
-        with app.state.index_operation_lock:
+        with _user_lock(user_id):
             timing["lock_wait_ms"] = (time.perf_counter() - lock_started) * 1000
             if not getattr(app.state, "retrieval_ready", True):
                 raise HTTPException(status_code=503, detail="Retrieval is unavailable")

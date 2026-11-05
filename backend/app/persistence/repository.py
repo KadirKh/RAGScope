@@ -43,6 +43,7 @@ class PersistentUser:
 @dataclass(frozen=True)
 class IndexManifest:
     generation_id: str
+    owner_id: str | None
     status: str
     directory: str
     chunk_catalog_hash: str
@@ -73,6 +74,8 @@ class DocumentRepository:
         owner_id: str | None = None,
     ) -> None:
         timestamp = utc_now()
+        if owner_id is not None and self.user_by_id(owner_id) is None:
+            raise ValueError("Index owner does not exist")
         with connect(self.database_path) as connection:
             connection.execute(
                 """
@@ -197,6 +200,14 @@ class DocumentRepository:
             connection.commit()
         return PersistentUser(user_id, email, password_hash, True, timestamp)
 
+    def list_users(self) -> list[PersistentUser]:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                "SELECT * FROM users ORDER BY id"
+            ).fetchall()
+        return [_user_from_row(row) for row in rows]
+
     def user_by_email(self, email: str) -> PersistentUser | None:
         self.initialize()
         with connect(self.database_path) as connection:
@@ -305,6 +316,7 @@ class DocumentRepository:
         self,
         *,
         generation_id: str,
+        owner_id: str | None = None,
         directory: str,
         chunk_catalog_hash: str,
         embedding_model: str,
@@ -313,17 +325,20 @@ class DocumentRepository:
         tokenizer_version: str,
     ) -> None:
         timestamp = utc_now()
+        if owner_id is not None and self.user_by_id(owner_id) is None:
+            raise ValueError("Index owner does not exist")
         with connect(self.database_path) as connection:
             connection.execute(
                 """
                 INSERT INTO index_manifests (
-                    generation_id, status, directory, chunk_catalog_hash,
+                    generation_id, owner_id, status, directory, chunk_catalog_hash,
                     embedding_model, embedding_dimension, chunker_version,
                     tokenizer_version, created_at
-                ) VALUES (?, 'staged', ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, 'staged', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     generation_id,
+                    owner_id,
                     directory,
                     chunk_catalog_hash,
                     embedding_model,
@@ -335,52 +350,73 @@ class DocumentRepository:
             )
             connection.commit()
 
-    def activate_index_manifest(self, generation_id: str) -> None:
+    def activate_index_manifest(self, generation_id: str, owner_id: str | None = None) -> None:
         timestamp = utc_now()
         with connect(self.database_path) as connection:
             connection.execute(
                 """
                 UPDATE index_manifests
                 SET status = 'retired'
-                WHERE status = 'active' AND generation_id != ?
+                WHERE status = 'active' AND owner_id IS ? AND generation_id != ?
                 """,
-                (generation_id,),
+                (owner_id, generation_id),
             )
             updated = connection.execute(
                 """
                 UPDATE index_manifests
                 SET status = 'active', activated_at = ?, error = NULL
-                WHERE generation_id = ? AND status = 'staged'
+                WHERE generation_id = ? AND owner_id IS ? AND status = 'staged'
                 """,
-                (timestamp, generation_id),
+                (timestamp, generation_id, owner_id),
             )
             if updated.rowcount != 1:
                 raise ValueError(f"Index manifest is not staged: {generation_id}")
             connection.commit()
 
-    def mark_index_manifest_invalid(self, generation_id: str, error: str) -> None:
+    def mark_index_manifest_invalid(
+        self, generation_id: str, error: str, owner_id: str | None = None
+    ) -> None:
         with connect(self.database_path) as connection:
             connection.execute(
                 """
                 UPDATE index_manifests
                 SET status = 'invalid', error = ?
-                WHERE generation_id = ?
+                WHERE generation_id = ? AND owner_id IS ?
                 """,
-                (error, generation_id),
+                (error, generation_id, owner_id),
             )
             connection.commit()
 
-    def active_index_manifest(self) -> IndexManifest | None:
+    def active_index_manifest(self, owner_id: str | None = None) -> IndexManifest | None:
         self.initialize()
         with connect(self.database_path) as connection:
-            row = connection.execute(
-                """
+            if owner_id is None:
+                query = """
                 SELECT * FROM index_manifests
-                WHERE status = 'active'
+                WHERE status = 'active' AND owner_id IS NULL
                 ORDER BY activated_at DESC, generation_id DESC
                 LIMIT 1
                 """
-            ).fetchone()
+                row = connection.execute(query).fetchone()
+                if row is None:
+                    row = connection.execute(
+                        """
+                        SELECT * FROM index_manifests
+                        WHERE status = 'active'
+                        ORDER BY activated_at DESC, generation_id DESC
+                        LIMIT 1
+                        """
+                    ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT * FROM index_manifests
+                    WHERE status = 'active' AND owner_id = ?
+                    ORDER BY activated_at DESC, generation_id DESC
+                    LIMIT 1
+                    """,
+                    (owner_id,),
+                ).fetchone()
         return _index_manifest_from_row(row) if row else None
 
 
@@ -422,6 +458,7 @@ def _user_from_row(row: sqlite3.Row) -> PersistentUser:
 def _index_manifest_from_row(row: sqlite3.Row) -> IndexManifest:
     return IndexManifest(
         generation_id=row["generation_id"],
+        owner_id=row["owner_id"],
         status=row["status"],
         directory=row["directory"],
         chunk_catalog_hash=row["chunk_catalog_hash"],

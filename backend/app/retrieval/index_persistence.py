@@ -7,7 +7,7 @@ import os
 import shutil
 import sqlite3
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import faiss
 
@@ -42,10 +42,24 @@ def chunk_catalog_hash(chunks: list[TextChunk]) -> str:
 
 
 class IndexGenerationStore:
-    def __init__(self, data_dir: str | Path, repository: DocumentRepository) -> None:
+    def __init__(
+        self,
+        data_dir: str | Path,
+        repository: DocumentRepository,
+        owner_id: str | None = None,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self.repository = repository
-        self.generations_dir = self.data_dir / "indexes" / "generations"
+        self.owner_id = owner_id
+        if owner_id is not None:
+            UUID(owner_id)
+            if self.repository.user_by_id(owner_id) is None:
+                raise IndexPersistenceError("Index owner does not exist")
+            self.generations_dir = (
+                self.data_dir / "indexes" / "users" / owner_id / "generations"
+            )
+        else:
+            self.generations_dir = self.data_dir / "indexes" / "generations"
         self.generations_dir.mkdir(parents=True, exist_ok=True)
 
     def restore_or_rebuild(
@@ -54,14 +68,14 @@ class IndexGenerationStore:
         chunks: list[TextChunk],
     ) -> None:
         if not chunks:
-            manifest = self.repository.active_index_manifest()
+            manifest = self.repository.active_index_manifest(self.owner_id)
             if manifest is not None:
                 self.repository.mark_index_manifest_invalid(
-                    manifest.generation_id, "No active chunks"
+                    manifest.generation_id, "No active chunks", self.owner_id
                 )
             self._load_empty(hybrid)
             return
-        manifest = self.repository.active_index_manifest()
+        manifest = self.repository.active_index_manifest(self.owner_id)
         if manifest is not None:
             try:
                 self._restore(hybrid, chunks, manifest)
@@ -73,7 +87,7 @@ class IndexGenerationStore:
                     type(exc).__name__,
                 )
                 self.repository.mark_index_manifest_invalid(
-                    manifest.generation_id, "Index validation failed"
+                    manifest.generation_id, "Index validation failed", self.owner_id
                 )
         hybrid.semantic_search.store._index = faiss.IndexFlatIP(
             hybrid.semantic_search.store.dimension
@@ -108,6 +122,7 @@ class IndexGenerationStore:
         try:
             self.repository.create_index_manifest(
                 generation_id=generation_id,
+                owner_id=self.owner_id,
                 directory=str(final.relative_to(self.data_dir)),
                 chunk_catalog_hash=catalog_hash,
                 embedding_model=model,
@@ -120,12 +135,14 @@ class IndexGenerationStore:
             _atomic_json_write(staging / "manifest.json", manifest_data)
             self._validate_files(staging, manifest_data, chunks, dimension, model)
             os.replace(staging, final)
-            self.repository.activate_index_manifest(generation_id)
+            self.repository.activate_index_manifest(generation_id, self.owner_id)
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-            if self.repository.active_index_manifest() is None:
+            if self.repository.active_index_manifest(self.owner_id) is None:
                 logger.warning("Retrieval index generation save failed: category=%s", type(exc).__name__)
             try:
-                self.repository.mark_index_manifest_invalid(generation_id, "Index generation failed")
+                self.repository.mark_index_manifest_invalid(
+                    generation_id, "Index generation failed", self.owner_id
+                )
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 logger.warning("Could not mark failed retrieval generation invalid")
             shutil.rmtree(staging, ignore_errors=True)
@@ -138,6 +155,8 @@ class IndexGenerationStore:
         chunks: list[TextChunk],
         manifest: IndexManifest,
     ) -> None:
+        if manifest.owner_id != self.owner_id:
+            raise ValueError("Index owner mismatch")
         data_root = self.data_dir.resolve()
         directory = (self.data_dir / manifest.directory).resolve()
         if data_root not in directory.parents:
