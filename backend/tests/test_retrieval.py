@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 import pytest
-
 from app.ingestion.chunker import TextChunk
 from app.retrieval.embeddings import (
     DEFAULT_EMBEDDING_DIMENSION,
@@ -19,7 +20,7 @@ class FakeEncoder:
 
     dimension = 4
 
-    _vectors: dict[str, np.ndarray] = {
+    _vectors: ClassVar[dict[str, np.ndarray]] = {
         "the cat sat on the mat": np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
         "felines enjoy sitting indoors": np.array([0.9, 0.1, 0.0, 0.0], dtype=np.float32),
         "airplanes fly at high altitude": np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),

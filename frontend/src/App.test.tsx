@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import * as api from "./api";
@@ -11,6 +12,20 @@ vi.mock("./api", () => ({
   getHealth: vi.fn(),
   getReady: vi.fn(),
   uploadDocument: vi.fn(),
+}));
+
+vi.mock("./components/AuthContext", () => ({
+  AuthProvider: ({ children }: { children: ReactNode }) => children,
+  useAuth: () => ({
+    user: {
+      user_id: "00000000-0000-4000-8000-000000000001",
+      email: "test@example.com",
+      created_at: "2026-01-01T00:00:00Z",
+    },
+    loading: false,
+    authenticate: vi.fn(),
+    logout: vi.fn(),
+  }),
 }));
 
 const mockedApi = vi.mocked(api);

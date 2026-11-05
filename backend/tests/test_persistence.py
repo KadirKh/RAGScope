@@ -101,7 +101,7 @@ def test_repository_persists_document_and_chunks_with_constraints(tmp_path: Path
 
 
 def test_upload_persists_file_metadata_and_restart_recovery(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, authenticated_client
 ) -> None:
     import app.main as main_module
 
@@ -111,6 +111,9 @@ def test_upload_persists_file_metadata_and_restart_recovery(
     previous_repository = app.state.persistence
     previous_pipeline = app.state.rag_pipeline
     app.state.persistence = repository
+    repository.create_user(
+        "00000000-0000-4000-8000-000000000001", "test@example.com", "unused-test-hash"
+    )
     app.state.rag_pipeline = RAGPipeline(
         retriever=HybridSearch(
             semantic_search=SemanticSearch(encoder=FakeEncoder()),
@@ -127,7 +130,7 @@ def test_upload_persists_file_metadata_and_restart_recovery(
     app.state.document_status = {}
     try:
         content = _pdf_bytes()
-        response = TestClient(app).post(
+        response = authenticated_client.post(
             "/documents/upload",
             files={"file": ("guide.pdf", io.BytesIO(content), "application/pdf")},
         )
@@ -153,7 +156,7 @@ def test_upload_persists_file_metadata_and_restart_recovery(
                 {"generate": lambda self, prompt: "Persistent content [S1]"},
             )(),
         )
-        with TestClient(app) as restarted_client:
+        with TestClient(app, headers=authenticated_client.headers) as restarted_client:
             status = restarted_client.get(f"/documents/{document.document_id}/status")
             assert status.status_code == 200
             assert status.json()["status"] == "processed"
@@ -215,7 +218,7 @@ def test_missing_pdf_marks_document_failed_without_indexing(tmp_path: Path) -> N
 
 
 def test_failed_indexing_cleans_chunks_and_staged_files(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, authenticated_client
 ) -> None:
     import app.main as main_module
 
@@ -228,6 +231,9 @@ def test_failed_indexing_cleans_chunks_and_staged_files(
     previous_repository = app.state.persistence
     previous_pipeline = app.state.rag_pipeline
     app.state.persistence = repository
+    repository.create_user(
+        "00000000-0000-4000-8000-000000000001", "test@example.com", "unused-test-hash"
+    )
     app.state.rag_pipeline = RAGPipeline(
         retriever=FailingRetriever(),
         llm_client=type("Generator", (), {"generate": lambda self, prompt: ""})(),
@@ -235,7 +241,7 @@ def test_failed_indexing_cleans_chunks_and_staged_files(
     monkeypatch.setattr(main_module, "DATA_DIR", data_dir)
     monkeypatch.setattr(main_module, "DOCUMENTS_DIR", data_dir / "documents")
     try:
-        response = TestClient(app).post(
+        response = authenticated_client.post(
             "/documents/upload",
             files={"file": ("failed.pdf", io.BytesIO(_pdf_bytes()), "application/pdf")},
         )
@@ -252,7 +258,7 @@ def test_failed_indexing_cleans_chunks_and_staged_files(
 
 
 def test_failed_generation_save_rolls_back_document_and_retrieval_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authenticated_client
 ) -> None:
     import app.main as main_module
 
@@ -262,6 +268,9 @@ def test_failed_generation_save_rolls_back_document_and_retrieval_state(
     previous_repository = app.state.persistence
     previous_pipeline = app.state.rag_pipeline
     app.state.persistence = repository
+    repository.create_user(
+        "00000000-0000-4000-8000-000000000001", "test@example.com", "unused-test-hash"
+    )
     app.state.rag_pipeline = RAGPipeline(
         retriever=HybridSearch(
             semantic_search=SemanticSearch(encoder=FakeEncoder()),
@@ -277,7 +286,7 @@ def test_failed_generation_save_rolls_back_document_and_retrieval_state(
 
     monkeypatch.setattr(main_module.IndexGenerationStore, "save_generation", fail_save)
     try:
-        response = TestClient(app).post(
+        response = authenticated_client.post(
             "/documents/upload",
             files={"file": ("failed-generation.pdf", io.BytesIO(_pdf_bytes()), "application/pdf")},
         )

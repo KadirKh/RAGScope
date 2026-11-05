@@ -31,6 +31,7 @@ def test_explicit_production_configuration_and_paths() -> None:
         frontend_origins="https://app.example.test",
         data_dir=Path("custom-data"),
         database_path=Path("custom.sqlite3"),
+        jwt_secret_key="test-secret-key-that-is-at-least-32-characters",
         max_upload_bytes=1024,
         port=9000,
     )

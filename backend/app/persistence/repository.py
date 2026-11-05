@@ -28,6 +28,16 @@ class PersistentDocument:
     updated_at: str
     processed_at: str | None
     error: str | None
+    owner_id: str | None
+
+
+@dataclass(frozen=True)
+class PersistentUser:
+    user_id: str
+    email: str
+    password_hash: str
+    is_active: bool
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -60,6 +70,7 @@ class DocumentRepository:
         stored_path: str,
         size_bytes: int,
         sha256: str,
+        owner_id: str | None = None,
     ) -> None:
         timestamp = utc_now()
         with connect(self.database_path) as connection:
@@ -67,8 +78,8 @@ class DocumentRepository:
                 """
                 INSERT INTO documents (
                     document_id, filename, stored_path, status, size_bytes,
-                    sha256, created_at, updated_at
-                ) VALUES (?, ?, ?, 'processing', ?, ?, ?, ?)
+                    sha256, created_at, updated_at, owner_id
+                ) VALUES (?, ?, ?, 'processing', ?, ?, ?, ?, ?)
                 """,
                 (
                     document_id,
@@ -78,6 +89,7 @@ class DocumentRepository:
                     sha256,
                     timestamp,
                     timestamp,
+                    owner_id,
                 ),
             )
             connection.commit()
@@ -174,6 +186,41 @@ class DocumentRepository:
             ).fetchall()
         return [_document_from_row(row) for row in rows]
 
+    def create_user(self, user_id: str, email: str, password_hash: str) -> PersistentUser:
+        timestamp = utc_now()
+        self.initialize()
+        with connect(self.database_path) as connection:
+            connection.execute(
+                "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (user_id, email, password_hash, timestamp),
+            )
+            connection.commit()
+        return PersistentUser(user_id, email, password_hash, True, timestamp)
+
+    def user_by_email(self, email: str) -> PersistentUser | None:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            row = connection.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        return _user_from_row(row) if row else None
+
+    def user_by_id(self, user_id: str) -> PersistentUser | None:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            row = connection.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return _user_from_row(row) if row else None
+
+    def list_all_for_user(
+        self, owner_id: str, *, newest_first: bool = False
+    ) -> list[PersistentDocument]:
+        self.initialize()
+        order = "DESC, document_id DESC" if newest_first else "ASC, document_id ASC"
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM documents WHERE owner_id = ? ORDER BY created_at {order}",
+                (owner_id,),
+            ).fetchall()
+        return [_document_from_row(row) for row in rows]
+
     def chunks_for_document(self, document_id: str) -> list[TextChunk]:
         self.initialize()
         with connect(self.database_path) as connection:
@@ -217,6 +264,23 @@ class DocumentRepository:
                 chunk_id=row["chunk_id"],
                 text=row["text"],
             )
+            for row in rows
+        ]
+
+    def all_active_chunks_for_user(self, owner_id: str) -> list[TextChunk]:
+        self.initialize()
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT c.document_id, c.filename, c.page_number, c.chunk_id, c.text
+                FROM chunks AS c JOIN documents AS d ON d.document_id = c.document_id
+                WHERE d.status = 'processed' AND d.owner_id = ?
+                ORDER BY c.document_id, c.page_number, c.chunk_ordinal
+                """,
+                (owner_id,),
+            ).fetchall()
+        return [
+            TextChunk(row["document_id"], row["filename"], row["page_number"], row["chunk_id"], row["text"])
             for row in rows
         ]
 
@@ -341,6 +405,17 @@ def _document_from_row(row: sqlite3.Row) -> PersistentDocument:
         updated_at=row["updated_at"],
         processed_at=row["processed_at"],
         error=row["error"],
+        owner_id=row["owner_id"],
+    )
+
+
+def _user_from_row(row: sqlite3.Row) -> PersistentUser:
+    return PersistentUser(
+        user_id=row["id"],
+        email=row["email"],
+        password_hash=row["password_hash"],
+        is_active=bool(row["is_active"]),
+        created_at=row["created_at"],
     )
 
 

@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pymupdf
 import pytest
-
 from app.ingestion.chunker import chunk_pages
 from app.ingestion.pdf_loader import ExtractedPage, load_pdf
 

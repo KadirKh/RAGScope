@@ -89,7 +89,7 @@ def test_ready_returns_503_when_database_is_unavailable(monkeypatch) -> None:
     assert "database unavailable" not in response.text
 
 
-def test_qa_emits_correlated_safe_timing_log(caplog) -> None:
+def test_qa_emits_correlated_safe_timing_log(caplog, authenticated_client) -> None:
     from app.generation.rag_pipeline import RAGPipeline
 
     previous = app.state.rag_pipeline
@@ -97,9 +97,10 @@ def test_qa_emits_correlated_safe_timing_log(caplog) -> None:
         _TimingRetriever(),
         _TimingGenerator(),
     )
+    app.state.user_retrievers[app.state.test_user_id] = _TimingRetriever()
     try:
         with caplog.at_level("INFO", logger="app.main"):
-            response = client.post("/qa", json={"question": "safe question"})
+            response = authenticated_client.post("/qa", json={"question": "safe question"})
     finally:
         app.state.rag_pipeline = previous
 

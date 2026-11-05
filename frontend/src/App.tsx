@@ -5,8 +5,12 @@ import { DocumentsPage } from "./components/DocumentsPage";
 import { EvaluationsPage, OverviewPage, SettingsPage, SystemPage } from "./components/SectionPages";
 import { ResearchPage } from "./components/ResearchPage";
 import type { Document, EvaluationMetrics, IndexStatus } from "./types";
+import { AuthProvider, useAuth } from "./components/AuthContext";
+import { AuthPage } from "./components/AuthPage";
 
-export default function App() {
+function AuthenticatedApp() {
+  const auth = useAuth();
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [documents, setDocuments] = useState<Document[]>([]);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [metrics, setMetrics] = useState<EvaluationMetrics | null>(null);
@@ -28,8 +32,9 @@ export default function App() {
       .finally(() => setMetricsLoading(false));
   }, [refreshManagement]);
 
+  if (!auth.user) return <AuthPage mode={authMode} onModeChange={() => setAuthMode((mode) => mode === "login" ? "register" : "login")} onAuthenticated={auth.authenticate} />;
   return (
-    <AppShell activeSection={activeSection} onNavigate={setActiveSection}>
+    <AppShell activeSection={activeSection} onNavigate={setActiveSection} onLogout={auth.logout} user={auth.user.email}>
       {activeSection === "Overview" && <OverviewPage documents={documents} indexStatus={indexStatus} onNavigate={setActiveSection} />}
       {activeSection === "Documents" && <DocumentsPage documents={documents} indexStatus={indexStatus} onRefresh={refreshManagement} />}
       {activeSection === "Evaluations" && <EvaluationsPage metrics={metrics} loading={metricsLoading} error={metricsError} />}
@@ -38,4 +43,8 @@ export default function App() {
       {activeSection === "Research" && <ResearchPage documents={documents} indexStatus={indexStatus} onNavigate={setActiveSection} />}
     </AppShell>
   );
+}
+
+export default function App() {
+  return <AuthProvider><AuthenticatedApp /></AuthProvider>;
 }

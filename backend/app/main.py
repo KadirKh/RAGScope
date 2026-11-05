@@ -11,10 +11,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import faiss
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from .core.auth import (
+    create_access_token,
+    current_user,
+    normalize_email,
+    password_hash,
+    validate_password,
+)
 from .core.config import get_settings
 from .generation.llm_client import LLMClientError
 from .generation.rag_pipeline import (
@@ -33,6 +40,7 @@ from .retrieval.index_persistence import (
     IndexPersistenceError,
     chunk_catalog_hash,
 )
+from .retrieval.search import SemanticSearch
 
 SETTINGS = get_settings()
 logging.basicConfig(level=SETTINGS.log_level)
@@ -68,6 +76,23 @@ class RootResponse(BaseModel):
 class QARequest(BaseModel):
     question: str = Field(min_length=1)
     top_k: int = Field(default=5, ge=1, le=50)
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+
+
+class UserResponse(BaseModel):
+    user_id: str
+    email: str
+    created_at: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
 
 
 class QASource(BaseModel):
@@ -209,6 +234,36 @@ def _rebuild_indexes_locked(repository: DocumentRepository) -> str | None:
 def _set_retrieval_failure(error: str) -> None:
     app.state.retrieval_ready = False
     app.state.retrieval_error = error
+
+
+def _require_user(user_id: str):
+    user = app.state.persistence.user_by_id(user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Invalid authentication token")
+    return user
+
+
+def _user_retriever(user_id: str) -> HybridSearch:
+    retrievers: dict[str, object] = app.state.user_retrievers
+    retriever = retrievers.get(user_id)
+    if retriever is None:
+        base = app.state.rag_pipeline.retriever
+        encoder = base.semantic_search.encoder if isinstance(base, HybridSearch) else None
+        retriever = HybridSearch(
+            semantic_search=SemanticSearch(encoder=encoder),
+        )
+        retrievers[user_id] = retriever
+    elif not isinstance(retriever, HybridSearch):
+        return retriever
+    chunks = app.state.persistence.all_active_chunks_for_user(user_id)
+    retriever.semantic_search.store._index = faiss.IndexFlatIP(
+        retriever.semantic_search.store.dimension
+    )
+    retriever.semantic_search.store._chunks = []
+    retriever.bm25_retriever._replace_chunks([])
+    if chunks:
+        retriever.index_chunks(chunks)
+    return retriever
 
 
 def _generation_status() -> tuple[bool, str | None]:
@@ -412,6 +467,7 @@ app.state.database_ready = True
 app.state.startup_error: str | None = None
 app.state.index_operation_in_progress = False
 app.state.index_operation_lock = threading.RLock()
+app.state.user_retrievers: dict[str, object] = {}
 
 
 if __name__ == "__main__":
@@ -434,6 +490,42 @@ def read_root() -> RootResponse:
             "configurable retrieval and hallucination evaluation."
         ),
     )
+
+
+@app.post("/api/auth/register", response_model=UserResponse, status_code=201)
+def register(request: RegisterRequest) -> UserResponse:
+    try:
+        email = normalize_email(request.email)
+        validate_password(request.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    user_id = str(uuid4())
+    try:
+        user = app.state.persistence.create_user(user_id, email, password_hash.hash(request.password))
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="An account with these credentials already exists") from None
+    return UserResponse(user_id=user.user_id, email=user.email, created_at=user.created_at)
+
+
+@app.post("/api/auth/login", response_model=LoginResponse)
+def login(request: RegisterRequest) -> LoginResponse:
+    try:
+        email = normalize_email(request.email)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid email or password") from None
+    user = app.state.persistence.user_by_email(email)
+    if user is None or not user.is_active or not password_hash.verify(request.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return LoginResponse(
+        access_token=create_access_token(user.user_id),
+        user=UserResponse(user_id=user.user_id, email=user.email, created_at=user.created_at),
+    )
+
+
+@app.get("/api/auth/me", response_model=UserResponse)
+def me(user_id: str = Depends(current_user)) -> UserResponse:
+    user = _require_user(user_id)
+    return UserResponse(user_id=user.user_id, email=user.email, created_at=user.created_at)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -468,12 +560,12 @@ def ready() -> ReadyResponse:
 
 
 @app.post("/documents/upload", response_model=DocumentUploadResponse)
-async def upload_document(file: UploadFile) -> DocumentUploadResponse:
+async def upload_document(file: UploadFile, user_id: str = Depends(current_user)) -> DocumentUploadResponse:
     with app.state.index_operation_lock:
-        return await _upload_document_locked(file)
+        _require_user(user_id)
+        return await _upload_document_locked(file, user_id)
 
-
-async def _upload_document_locked(file: UploadFile) -> DocumentUploadResponse:
+async def _upload_document_locked(file: UploadFile, owner_id: str) -> DocumentUploadResponse:
     filename = Path(file.filename or "").name
     if not filename or Path(filename).suffix.lower() != ".pdf":
         raise HTTPException(status_code=422, detail="Only PDF uploads are supported")
@@ -503,6 +595,7 @@ async def _upload_document_locked(file: UploadFile) -> DocumentUploadResponse:
             stored_path=str(destination.relative_to(DATA_DIR)),
             size_bytes=len(content),
             sha256=_sha256(content),
+            owner_id=owner_id,
         )
         staging.parent.mkdir(parents=True, exist_ok=True)
         staging.write_bytes(content)
@@ -532,6 +625,7 @@ async def _upload_document_locked(file: UploadFile) -> DocumentUploadResponse:
             raise RuntimeError("Document persistence failed")
         status = _status_response(persisted)
         app.state.document_status[document_id] = status
+        app.state.user_retrievers.pop(owner_id, None)
         return DocumentUploadResponse(**status.model_dump())
     except HTTPException:
         if repository.get(document_id) is not None:
@@ -548,35 +642,36 @@ async def _upload_document_locked(file: UploadFile) -> DocumentUploadResponse:
 
 
 @app.get("/documents", response_model=list[DocumentResponse])
-def list_documents() -> list[DocumentResponse]:
+def list_documents(user_id: str = Depends(current_user)) -> list[DocumentResponse]:
     repository: DocumentRepository = app.state.persistence
-    return [_document_response(document) for document in repository.list_all(newest_first=True)]
+    _require_user(user_id)
+    return [_document_response(document) for document in repository.list_all_for_user(user_id, newest_first=True)]
 
 
 @app.get("/documents/{document_id}", response_model=DocumentResponse)
-def document_details(document_id: str) -> DocumentResponse:
+def document_details(document_id: str, user_id: str = Depends(current_user)) -> DocumentResponse:
     repository: DocumentRepository = app.state.persistence
     document = repository.get(document_id)
-    if document is None:
+    if document is None or document.owner_id != user_id:
         raise HTTPException(status_code=404, detail="Document not found")
     return _document_response(document)
 
 
 @app.get("/documents/{document_id}/status", response_model=DocumentStatusResponse)
-def document_status(document_id: str) -> DocumentStatusResponse:
+def document_status(document_id: str, user_id: str = Depends(current_user)) -> DocumentStatusResponse:
     repository: DocumentRepository = app.state.persistence
     document = repository.get(document_id)
-    if document is None:
+    if document is None or document.owner_id != user_id:
         raise HTTPException(status_code=404, detail="Document not found")
     return _status_response(document)
 
 
 @app.delete("/documents/{document_id}")
-def delete_document(document_id: str) -> dict[str, str]:
+def delete_document(document_id: str, user_id: str = Depends(current_user)) -> dict[str, str]:
     with app.state.index_operation_lock:
         repository: DocumentRepository = app.state.persistence
         document = repository.get(document_id)
-        if document is None:
+        if document is None or document.owner_id != user_id:
             raise HTTPException(status_code=404, detail="Document not found")
         try:
             removed = repository.delete_document(document_id)
@@ -587,6 +682,7 @@ def delete_document(document_id: str) -> dict[str, str]:
             if path.exists():
                 path.unlink()
             app.state.document_status.pop(document_id, None)
+            app.state.user_retrievers.pop(user_id, None)
             app.state.retrieval_error = None
             return {
                 "status": "deleted",
@@ -602,12 +698,14 @@ def delete_document(document_id: str) -> dict[str, str]:
 
 
 @app.post("/indexes/rebuild", response_model=IndexRebuildResponse)
-def rebuild_indexes() -> IndexRebuildResponse:
+def rebuild_indexes(user_id: str = Depends(current_user)) -> IndexRebuildResponse:
     with app.state.index_operation_lock:
+        _require_user(user_id)
         app.state.index_operation_in_progress = True
         try:
-            generation_id = _rebuild_indexes_locked(app.state.persistence)
-            count = len(app.state.rag_pipeline.retriever.semantic_search.store)
+            retriever = _user_retriever(user_id)
+            generation_id = None
+            count = len(retriever.semantic_search.store)
             return IndexRebuildResponse(
                 status="ready",
                 message="Retrieval indexes rebuilt successfully.",
@@ -623,15 +721,16 @@ def rebuild_indexes() -> IndexRebuildResponse:
 
 
 @app.get("/indexes/status", response_model=IndexStatusResponse)
-def index_status() -> IndexStatusResponse:
+def index_status(user_id: str = Depends(current_user)) -> IndexStatusResponse:
     """Report whether dense and keyword indexes share a valid active generation."""
     repository: DocumentRepository = app.state.persistence
     try:
-        persisted_chunks = repository.all_active_chunks()
+        _require_user(user_id)
+        persisted_chunks = repository.all_active_chunks_for_user(user_id)
         manifest = repository.active_index_manifest()
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Retrieval status is unavailable") from None
-    retriever = app.state.rag_pipeline.retriever
+    retriever = _user_retriever(user_id)
     persisted_count = len(persisted_chunks)
     indexed_count = 0
     if isinstance(retriever, HybridSearch):
@@ -639,11 +738,24 @@ def index_status() -> IndexStatusResponse:
         bm25_count = len(retriever.bm25_retriever)
     else:
         bm25_count = 0
+    manifest_matches_scope = (
+        manifest is not None
+        and chunk_catalog_hash(persisted_chunks) == manifest.chunk_catalog_hash
+    )
+    generation_valid = (
+        _active_generation_is_valid(
+            repository,
+            app.state.rag_pipeline.retriever,
+            persisted_chunks,
+        )
+        if manifest_matches_scope
+        else True
+    )
     consistent = (
         app.state.retrieval_ready
         and indexed_count == persisted_count
         and bm25_count == persisted_count
-        and _active_generation_is_valid(repository, retriever, persisted_chunks)
+        and generation_valid
     )
     operation_in_progress = app.state.index_operation_in_progress
     status_error = (
@@ -655,7 +767,7 @@ def index_status() -> IndexStatusResponse:
         ready=consistent,
         dense_status="rebuilding" if operation_in_progress else ("ready" if consistent else "unavailable"),
         bm25_status="rebuilding" if operation_in_progress else ("ready" if consistent else "unavailable"),
-        active_generation_id=manifest.generation_id if manifest and consistent else None,
+        active_generation_id=manifest.generation_id if manifest_matches_scope and consistent else None,
         persisted_chunk_count=persisted_count,
         indexed_chunk_count=indexed_count,
         operation_in_progress=operation_in_progress,
@@ -664,7 +776,8 @@ def index_status() -> IndexStatusResponse:
 
 
 @app.get("/evaluation/metrics", response_model=EvaluationMetricsResponse)
-def evaluation_metrics() -> EvaluationMetricsResponse:
+def evaluation_metrics(user_id: str = Depends(current_user)) -> EvaluationMetricsResponse:
+    _require_user(user_id)
     if not EVALUATION_METRICS_PATH.exists():
         return EvaluationMetricsResponse(
             available=False,
@@ -687,7 +800,7 @@ def evaluation_metrics() -> EvaluationMetricsResponse:
 
 
 @app.post("/qa", response_model=QAResponse)
-def answer_question(request: QARequest) -> QAResponse:
+def answer_question(request: QARequest, user_id: str = Depends(current_user)) -> QAResponse:
     if not request.question.strip():
         raise HTTPException(status_code=422, detail="question must be a non-empty string")
     request_id = uuid4().hex
@@ -700,7 +813,8 @@ def answer_question(request: QARequest) -> QAResponse:
             timing["lock_wait_ms"] = (time.perf_counter() - lock_started) * 1000
             if not getattr(app.state, "retrieval_ready", True):
                 raise HTTPException(status_code=503, detail="Retrieval is unavailable")
-            pipeline: RAGPipeline = app.state.rag_pipeline
+            _require_user(user_id)
+            pipeline = RAGPipeline(retriever=_user_retriever(user_id), llm_client=app.state.rag_pipeline.llm_client)
             result = pipeline.answer(
                 request.question,
                 top_k=request.top_k,

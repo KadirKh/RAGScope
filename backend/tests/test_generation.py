@@ -14,7 +14,6 @@ from app.generation.rag_pipeline import (
 )
 from app.main import app
 from app.retrieval.hybrid_search import HybridSearchResult
-from fastapi.testclient import TestClient
 
 
 def _result(chunk_id: str = "doc-p1-c0") -> HybridSearchResult:
@@ -246,14 +245,15 @@ def test_settings_accepts_explicit_model_override() -> None:
     assert settings.google_genai_model == "custom-model"
 
 
-def test_qa_endpoint_validates_requests_and_returns_sources() -> None:
+def test_qa_endpoint_validates_requests_and_returns_sources(authenticated_client) -> None:
     previous = app.state.rag_pipeline
     app.state.rag_pipeline = RAGPipeline(
         FakeRetriever([_result()]),
         FakeLLM("The system uses hybrid retrieval. [S1]"),
     )
     try:
-        client = TestClient(app)
+        app.state.user_retrievers[app.state.test_user_id] = FakeRetriever([_result()])
+        client = authenticated_client
         response = client.post("/qa", json={"question": "How does it work?", "top_k": 1})
         assert response.status_code == 200
         payload = response.json()
@@ -268,14 +268,15 @@ def test_qa_endpoint_validates_requests_and_returns_sources() -> None:
         app.state.rag_pipeline = previous
 
 
-def test_qa_endpoint_returns_safe_provider_error() -> None:
+def test_qa_endpoint_returns_safe_provider_error(authenticated_client) -> None:
     previous = app.state.rag_pipeline
     app.state.rag_pipeline = RAGPipeline(
         FakeRetriever([_result()]),
         _FailingLLM(),
     )
     try:
-        response = TestClient(app).post("/qa", json={"question": "Question"})
+        app.state.user_retrievers[app.state.test_user_id] = FakeRetriever([_result()])
+        response = authenticated_client.post("/qa", json={"question": "Question"})
         assert response.status_code == 503
         assert response.json()["detail"] == "provider unavailable"
     finally:

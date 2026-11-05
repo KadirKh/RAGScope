@@ -18,6 +18,12 @@ export type QAResponse = {
   sources: Source[];
 };
 
+export type User = {
+  user_id: string;
+  email: string;
+  created_at: string;
+};
+
 export type DocumentStatus = {
   document_id: string;
   filename: string;

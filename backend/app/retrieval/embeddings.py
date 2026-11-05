@@ -11,10 +11,12 @@ DEFAULT_EMBEDDING_DIMENSION = 384
 
 def validate_texts(texts: object) -> list[str]:
     if not isinstance(texts, list):
-        raise ValueError("texts must be a list of strings")
+        raise ValueError("texts must be a list of strings")  # noqa: TRY004
     for index, item in enumerate(texts):
         if not isinstance(item, str):
-            raise ValueError(f"texts[{index}] must be a string, got {type(item).__name__}")
+            raise ValueError(  # noqa: TRY004
+                f"texts[{index}] must be a string, got {type(item).__name__}"
+            )
     return texts
 
 

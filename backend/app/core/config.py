@@ -34,6 +34,11 @@ class Settings(BaseSettings):
         default="gemini-3.5-flash",
         validation_alias="GOOGLE_GENAI_MODEL",
     )
+    jwt_secret_key: str | None = Field(default=None, validation_alias="JWT_SECRET_KEY")
+    jwt_algorithm: Literal["HS256"] = Field(default="HS256", validation_alias="JWT_ALGORITHM")
+    access_token_expire_minutes: int = Field(
+        default=30, validation_alias="ACCESS_TOKEN_EXPIRE_MINUTES"
+    )
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -52,6 +57,13 @@ class Settings(BaseSettings):
     def validate_upload_limit(cls, value: int) -> int:
         if value < 1:
             raise ValueError("MAX_UPLOAD_BYTES must be greater than zero")
+        return value
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def validate_jwt_secret(cls, value: str | None) -> str | None:
+        if value is not None and len(value) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
         return value
 
     @field_validator("log_level")
@@ -78,6 +90,10 @@ class Settings(BaseSettings):
                 raise ValueError("GEMINI_API_KEY is required when APP_ENV=production")
             if not self.frontend_origins:
                 raise ValueError("FRONTEND_ORIGINS is required when APP_ENV=production")
+            if not self.jwt_secret_key:
+                raise ValueError("JWT_SECRET_KEY is required when APP_ENV=production")
+        if self.access_token_expire_minutes < 1:
+            raise ValueError("ACCESS_TOKEN_EXPIRE_MINUTES must be greater than zero")
         return self
 
     @property

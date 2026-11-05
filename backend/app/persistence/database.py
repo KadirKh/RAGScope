@@ -32,6 +32,14 @@ def initialize_schema(database_path: str | Path) -> None:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS documents (
                 document_id TEXT PRIMARY KEY,
                 filename TEXT NOT NULL,
@@ -92,5 +100,14 @@ def initialize_schema(database_path: str | Path) -> None:
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """,
             (str(SCHEMA_VERSION),),
+        )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "owner_id" not in columns:
+            connection.execute("ALTER TABLE documents ADD COLUMN owner_id TEXT REFERENCES users(id)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id)"
         )
         connection.commit()

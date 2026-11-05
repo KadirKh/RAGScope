@@ -7,6 +7,7 @@ import type {
   QAResponse,
 } from "./types";
 import type { HealthStatus, ReadyStatus } from "./types";
+import { getAccessToken, notifyUnauthorized } from "./auth";
 
 const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
 const defaultApiBaseUrl = import.meta.env.PROD ? undefined : "http://localhost:8000";
@@ -39,9 +40,13 @@ export function getApiBaseUrl(): string {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${getApiBaseUrl()}${path}`, options);
+  const headers = new Headers(options?.headers);
+  const token = getAccessToken();
+  if (token) headers.set("Authorization", "Bearer " + token);
+  const response = await fetch(`${getApiBaseUrl()}${path}`, { ...options, headers });
   const payload = (await response.json().catch(() => ({}))) as { detail?: string };
   if (!response.ok) {
+    if (response.status === 401) notifyUnauthorized();
     const message = response.status >= 500
       ? response.status === 503
         ? "The service is temporarily unavailable. Try again shortly."
@@ -49,7 +54,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       : payload.detail ?? "The API request failed.";
     throw new ApiError(message, response.status);
   }
+
   return payload as T;
+}
+
+export function register(email: string, password: string) {
+  return request<{ user_id: string; email: string; created_at: string }>("/api/auth/register", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
+  });
+}
+
+export function login(email: string, password: string) {
+  return request<{ access_token: string; user: import("./types").User }>("/api/auth/login", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
+  });
+}
+
+export function getCurrentUser() {
+  return request<import("./types").User>("/api/auth/me");
 }
 
 export function askQuestion(question: string, topK: number): Promise<QAResponse> {

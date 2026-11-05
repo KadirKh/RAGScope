@@ -29,9 +29,9 @@ export function useTheme() {
   return { theme, toggleTheme: () => setTheme((value) => value === "light" ? "dark" : "light") };
 }
 
-type Props = { children: ReactNode; activeSection?: ShellSection; onNavigate?: (section: ShellSection) => void };
+type Props = { children: ReactNode; activeSection?: ShellSection; onNavigate?: (section: ShellSection) => void; onLogout?: () => void; user?: string };
 
-export function AppShell({ children, activeSection = "Research", onNavigate }: Props) {
+export function AppShell({ children, activeSection = "Research", onNavigate, onLogout, user }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [active, setActive] = useState(activeSection);
   const { theme, toggleTheme } = useTheme();
@@ -56,6 +56,8 @@ export function AppShell({ children, activeSection = "Research", onNavigate }: P
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-1">
+            {user && <span className="hidden max-w-40 truncate px-2 text-xs text-muted sm:inline">{user}</span>}
+            {onLogout && <Button variant="quiet" onClick={onLogout}>Log out</Button>}
             <Button variant="quiet" className="hidden sm:inline-flex" aria-label="Open settings" title="Settings" onClick={() => navigate("Settings")}>Settings</Button>
             <Button variant="quiet" onClick={toggleTheme} aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} title="Toggle theme">{theme === "light" ? "Dark" : "Light"}</Button>
             <button type="button" className="rounded-md p-2 text-muted hover:bg-surface-subtle sm:hidden" onClick={() => setMenuOpen((value) => !value)} aria-expanded={menuOpen} aria-controls="primary-navigation">☰<span className="sr-only">Menu</span></button>

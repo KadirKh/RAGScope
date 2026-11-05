@@ -63,16 +63,27 @@ def management_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     previous_status = app.state.document_status
     previous_ready = app.state.retrieval_ready
     previous_error = app.state.retrieval_error
+    previous_user_retrievers = app.state.user_retrievers
     data_dir = tmp_path / "data"
     app.state.persistence = DocumentRepository(data_dir / "ragscope.sqlite3")
     app.state.rag_pipeline = _pipeline()
     app.state.document_status = {}
     app.state.retrieval_ready = True
     app.state.retrieval_error = None
+    app.state.user_retrievers = {}
     monkeypatch.setattr(main_module, "DATA_DIR", data_dir)
     monkeypatch.setattr(main_module, "DOCUMENTS_DIR", data_dir / "documents")
     try:
         with TestClient(app) as client:
+            user = app.state.persistence.create_user(
+                "00000000-0000-4000-8000-000000000002",
+                "management@example.com",
+                "unused-test-hash",
+            )
+            from app.core.auth import create_access_token
+            client.headers.update(
+                {"Authorization": f"Bearer {create_access_token(user.user_id)}"}
+            )
             yield client, data_dir, app.state.persistence
     finally:
         app.state.persistence = previous_repository
@@ -80,6 +91,7 @@ def management_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         app.state.document_status = previous_status
         app.state.retrieval_ready = previous_ready
         app.state.retrieval_error = previous_error
+        app.state.user_retrievers = previous_user_retrievers
 
 
 def _upload(client: TestClient, filename: str, text: str) -> dict:

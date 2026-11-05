@@ -466,6 +466,20 @@ definitions, or automatic evaluation command. Therefore, no benchmark score or
 metric interpretation is claimed here; the current endpoint is a display and
 validation surface for an externally produced saved report.
 
+## Authentication
+
+RAGScope uses short-lived JWT access tokens with Argon2 password hashing. Register
+with `POST /api/auth/register`, log in with `POST /api/auth/login`, and query
+`GET /api/auth/me` with a bearer token. Document, index, QA, and metrics endpoints
+require authentication. Tokens are held in frontend memory and are not written to
+browser storage.
+
+Documents are owned by the registering user. Legacy documents without an owner
+remain inaccessible until an explicit administrative assignment process is added.
+Retrieval rebuilds a hybrid FAISS/BM25 scope from only the authenticated user's
+active chunks before ranking, so another user's chunks cannot enter the generation
+context.
+
 ## Persistence
 
 | Data | Location | Behavior |
