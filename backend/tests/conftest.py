@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+
 import pytest
+
+os.environ.setdefault("JWT_SECRET_KEY", "test-only-jwt-secret-key-with-32-characters")
+
 from app.core.auth import create_access_token
 from app.main import app
 from app.persistence import DocumentRepository
@@ -22,6 +27,7 @@ def isolate_application_storage(
     previous_user_retrievers = app.state.user_retrievers
     previous_user_operation_locks = app.state.user_operation_locks
     previous_test_user_id = getattr(app.state, "test_user_id", None)
+    app.state.auth_rate_limiter.clear()
 
     monkeypatch.setattr(main_module, "DATA_DIR", isolated_data_dir)
     monkeypatch.setattr(main_module, "DATABASE_PATH", isolated_database_path)

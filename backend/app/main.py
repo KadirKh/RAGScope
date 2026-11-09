@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import faiss
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ from .core.auth import (
     validate_password,
 )
 from .core.config import get_settings
+from .core.rate_limit import InMemoryRateLimiter
 from .generation.llm_client import LLMClientError
 from .generation.rag_pipeline import (
     InvalidCitationError,
@@ -74,13 +75,13 @@ class RootResponse(BaseModel):
 
 
 class QARequest(BaseModel):
-    question: str = Field(min_length=1)
+    question: str = Field(min_length=1, max_length=SETTINGS.max_question_length)
     top_k: int = Field(default=5, ge=1, le=50)
 
 
 class RegisterRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=256)
 
 
 class UserResponse(BaseModel):
@@ -500,12 +501,26 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    if SETTINGS.app_env == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=SETTINGS.allowed_origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 app.state.rag_pipeline = RAGPipeline(retriever=HybridSearch())
 app.state.persistence = DocumentRepository(DATABASE_PATH)
@@ -520,6 +535,10 @@ app.state.index_operation_lock = threading.RLock()
 app.state.user_retrievers: dict[str, object] = {}
 app.state.user_operation_locks: dict[str, threading.RLock] = {}
 app.state.user_operation_locks_guard = threading.RLock()
+app.state.auth_rate_limiter = InMemoryRateLimiter(
+    SETTINGS.auth_rate_limit,
+    SETTINGS.auth_rate_window_seconds,
+)
 
 
 if __name__ == "__main__":
@@ -545,7 +564,10 @@ def read_root() -> RootResponse:
 
 
 @app.post("/api/auth/register", response_model=UserResponse, status_code=201)
-def register(request: RegisterRequest) -> UserResponse:
+def register(request: RegisterRequest, http_request: Request) -> UserResponse:
+    if not app.state.auth_rate_limiter.allow(f"register:{http_request.client.host if http_request.client else 'unknown'}"):
+        logger.warning("security_event=auth_rate_limit event=register")
+        raise HTTPException(status_code=429, detail="Too many authentication attempts")
     try:
         email = normalize_email(request.email)
         validate_password(request.password)
@@ -560,14 +582,19 @@ def register(request: RegisterRequest) -> UserResponse:
 
 
 @app.post("/api/auth/login", response_model=LoginResponse)
-def login(request: RegisterRequest) -> LoginResponse:
+def login(request: RegisterRequest, http_request: Request) -> LoginResponse:
+    if not app.state.auth_rate_limiter.allow(f"login:{http_request.client.host if http_request.client else 'unknown'}"):
+        logger.warning("security_event=auth_rate_limit event=login")
+        raise HTTPException(status_code=429, detail="Too many authentication attempts")
     try:
         email = normalize_email(request.email)
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid email or password") from None
     user = app.state.persistence.user_by_email(email)
     if user is None or not user.is_active or not password_hash.verify(request.password, user.password_hash):
+        logger.warning("security_event=auth_failure event=login")
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    logger.info("security_event=auth_success event=login user_id=%s", user.user_id)
     return LoginResponse(
         access_token=create_access_token(user.user_id),
         user=UserResponse(user_id=user.user_id, email=user.email, created_at=user.created_at),
@@ -670,6 +697,12 @@ async def _upload_document_locked(file: UploadFile, owner_id: str) -> DocumentUp
             raise RuntimeError("Document persistence failed")
         status = _status_response(persisted)
         app.state.document_status[document_id] = status
+        logger.info(
+            "security_event=document_upload user_id=%s document_id=%s size_bytes=%s",
+            owner_id,
+            document_id,
+            len(content),
+        )
         return DocumentUploadResponse(**status.model_dump())
     except HTTPException:
         if repository.get(document_id) is not None:
@@ -697,6 +730,11 @@ def document_details(document_id: str, user_id: str = Depends(current_user)) -> 
     repository: DocumentRepository = app.state.persistence
     document = repository.get(document_id)
     if document is None or document.owner_id != user_id:
+        logger.warning(
+            "security_event=unauthorized_resource_access user_id=%s resource=document document_id=%s",
+            user_id,
+            document_id,
+        )
         raise HTTPException(status_code=404, detail="Document not found")
     return _document_response(document)
 
@@ -706,6 +744,11 @@ def document_status(document_id: str, user_id: str = Depends(current_user)) -> D
     repository: DocumentRepository = app.state.persistence
     document = repository.get(document_id)
     if document is None or document.owner_id != user_id:
+        logger.warning(
+            "security_event=unauthorized_resource_access user_id=%s resource=document_status document_id=%s",
+            user_id,
+            document_id,
+        )
         raise HTTPException(status_code=404, detail="Document not found")
     return _status_response(document)
 
@@ -716,6 +759,11 @@ def delete_document(document_id: str, user_id: str = Depends(current_user)) -> d
         repository: DocumentRepository = app.state.persistence
         document = repository.get(document_id)
         if document is None or document.owner_id != user_id:
+            logger.warning(
+                "security_event=unauthorized_resource_access user_id=%s resource=document_delete document_id=%s",
+                user_id,
+                document_id,
+            )
             raise HTTPException(status_code=404, detail="Document not found")
         try:
             removed = repository.delete_document(document_id)
@@ -730,6 +778,11 @@ def delete_document(document_id: str, user_id: str = Depends(current_user)) -> d
             app.state.document_status.pop(document_id, None)
             app.state.user_retrievers.pop(user_id, None)
             app.state.retrieval_error = None
+            logger.info(
+                "security_event=document_delete user_id=%s document_id=%s",
+                user_id,
+                document_id,
+            )
             return {
                 "status": "deleted",
                 "document_id": document_id,
@@ -753,6 +806,12 @@ def rebuild_indexes(user_id: str = Depends(current_user)) -> IndexRebuildRespons
             generation_id = _rebuild_user_index_locked(user_id)
             retriever = _user_retriever(user_id)
             count = len(retriever.semantic_search.store)
+            logger.info(
+                "security_event=index_rebuild user_id=%s generation_id=%s indexed_chunk_count=%s",
+                user_id,
+                generation_id or "",
+                count,
+            )
             return IndexRebuildResponse(
                 status="ready",
                 message="Retrieval indexes rebuilt successfully.",

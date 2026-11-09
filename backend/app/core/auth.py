@@ -34,11 +34,12 @@ def validate_password(password: str) -> None:
 
 def create_access_token(user_id: str) -> str:
     settings = get_settings()
-    secret = settings.jwt_secret_key or "development-only-secret-key-change-me-0123456789"
+    if not settings.jwt_secret_key:
+        raise RuntimeError("JWT_SECRET_KEY is not configured")
     now = datetime.now(UTC)
     return jwt.encode(
         {"sub": user_id, "iat": now, "exp": now + timedelta(minutes=settings.access_token_expire_minutes)},
-        secret,
+        settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,
     )
 
@@ -50,15 +51,17 @@ def current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     settings = get_settings()
     try:
+        if not settings.jwt_secret_key:
+            raise RuntimeError("JWT_SECRET_KEY is not configured")
         payload = jwt.decode(
             credentials.credentials,
-            settings.jwt_secret_key or "development-only-secret-key-change-me-0123456789",
+            settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
             options={"require": ["sub", "exp", "iat"]},
         )
         user_id = payload["sub"]
         UUID(user_id)
-    except (jwt.InvalidTokenError, KeyError, ValueError, TypeError):
+    except (jwt.InvalidTokenError, KeyError, ValueError, TypeError, RuntimeError):
         raise HTTPException(status_code=401, detail="Invalid authentication token") from None
     return user_id
 

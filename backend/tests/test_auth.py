@@ -153,3 +153,23 @@ def test_protected_routes_require_authentication() -> None:
     for method, path in requests:
         response = getattr(client, method)(path)
         assert response.status_code == 401, (method, path, response.json())
+
+
+def test_authentication_rate_limit_and_security_headers() -> None:
+    client = TestClient(app)
+    for index in range(5):
+        response = client.post(
+            "/api/auth/login",
+            json={"email": f"missing-{index}@example.com", "password": "Strongpass123"},
+        )
+        assert response.status_code == 401
+
+    limited = client.post(
+        "/api/auth/login",
+        json={"email": "missing-final@example.com", "password": "Strongpass123"},
+    )
+    assert limited.status_code == 429
+    assert limited.json()["detail"] == "Too many authentication attempts"
+    assert limited.headers["x-content-type-options"] == "nosniff"
+    assert limited.headers["x-frame-options"] == "DENY"
+    assert limited.headers["referrer-policy"] == "no-referrer"

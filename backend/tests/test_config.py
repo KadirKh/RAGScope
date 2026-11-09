@@ -6,7 +6,10 @@ from pydantic import ValidationError
 
 
 def test_development_defaults_are_safe() -> None:
-    settings = Settings(_env_file=None)
+    settings = Settings(
+        _env_file=None,
+        jwt_secret_key="test-only-jwt-secret-key-with-32-characters",
+    )
 
     assert settings.app_env == "development"
     assert settings.allowed_origins == [
@@ -21,6 +24,28 @@ def test_development_defaults_are_safe() -> None:
 def test_production_requires_credentials_and_explicit_origins() -> None:
     with pytest.raises(ValidationError, match="GEMINI_API_KEY"):
         Settings(_env_file=None, app_env="production")
+
+
+def test_production_rejects_placeholder_jwt_secret() -> None:
+    with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            google_api_key="test-key",
+            frontend_origins="https://app.example.test",
+            jwt_secret_key="development-only-secret-key-change-me-0123456789",
+        )
+
+
+def test_production_requires_jwt_secret() -> None:
+    with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            google_api_key="test-key",
+            frontend_origins="https://app.example.test",
+            jwt_secret_key="",
+        )
 
 
 def test_explicit_production_configuration_and_paths() -> None:

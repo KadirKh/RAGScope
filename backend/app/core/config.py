@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(
         default=30, validation_alias="ACCESS_TOKEN_EXPIRE_MINUTES"
     )
+    auth_rate_limit: int = Field(default=5, validation_alias="AUTH_RATE_LIMIT")
+    auth_rate_window_seconds: int = Field(
+        default=300, validation_alias="AUTH_RATE_WINDOW_SECONDS"
+    )
+    max_question_length: int = Field(default=4000, validation_alias="MAX_QUESTION_LENGTH")
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -64,6 +69,12 @@ class Settings(BaseSettings):
     def validate_jwt_secret(cls, value: str | None) -> str | None:
         if value is not None and len(value) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
+        if value in {
+            "development-only-secret-key-change-me-0123456789",
+            "change-me",
+            "changeme",
+        }:
+            raise ValueError("JWT_SECRET_KEY must not use a known placeholder")
         return value
 
     @field_validator("log_level")
@@ -81,6 +92,13 @@ class Settings(BaseSettings):
     def validate_port(cls, value: int) -> int:
         if not 1 <= value <= 65535:
             raise ValueError("PORT must be between 1 and 65535")
+        return value
+
+    @field_validator("auth_rate_limit", "auth_rate_window_seconds", "max_question_length")
+    @classmethod
+    def validate_positive_limits(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("Security limits must be greater than zero")
         return value
 
     @model_validator(mode="after")

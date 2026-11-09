@@ -299,6 +299,12 @@ point to the backend, normally `http://localhost:8000`.
 | `GEMINI_API_KEY` | Google GenAI credential | Production/live generation | None |
 | `GOOGLE_API_KEY` | Legacy credential name | No | None |
 | `GOOGLE_GENAI_MODEL` | Gemini model name | No | `gemini-3.5-flash` |
+| `JWT_SECRET_KEY` | Signing key for access tokens | Yes | None; production startup rejects missing or placeholder values |
+| `JWT_ALGORITHM` | JWT signing algorithm | No | `HS256` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access-token lifetime | No | `30` |
+| `AUTH_RATE_LIMIT` | Login/registration attempts per process window and client | No | `5` |
+| `AUTH_RATE_WINDOW_SECONDS` | Authentication rate-limit window | No | `300` |
+| `MAX_QUESTION_LENGTH` | Maximum QA question length | No | `4000` |
 
 `GEMINI_API_KEY` and the legacy `GOOGLE_API_KEY` map to the same setting;
 `GEMINI_API_KEY` takes precedence. Production mode also requires explicit
@@ -313,6 +319,10 @@ MAX_UPLOAD_BYTES=26214400
 PORT=8000
 GEMINI_API_KEY=your_gemini_api_key
 GOOGLE_GENAI_MODEL=gemini-3.5-flash
+JWT_SECRET_KEY=replace-with-a-random-secret-at-least-32-characters
+AUTH_RATE_LIMIT=5
+AUTH_RATE_WINDOW_SECONDS=300
+MAX_QUESTION_LENGTH=4000
 ```
 
 ### Frontend variables
@@ -533,10 +543,29 @@ rendering, and source cards.
   integrity with SHA-256.
 - Stored paths are checked to remain inside the configured data directory.
 - Development CORS defaults are limited to localhost origins; production requires
-  explicit `FRONTEND_ORIGINS` and a configured generation credential.
+  explicit `FRONTEND_ORIGINS`, a configured generation credential, and a
+  non-placeholder `JWT_SECRET_KEY`. JWT algorithms are pinned to HS256 and
+  required `sub`, `iat`, and `exp` claims are verified.
+- Login and registration use a process-local rate limiter keyed by the direct
+  client address. It returns HTTP 429 after the configured threshold. Deployments
+  with multiple workers or replicas must place a shared limiter at the reverse
+  proxy or API gateway; forwarded IP headers are not trusted by this application.
+- API responses include anti-clickjacking, MIME-sniffing, referrer, and restrictive
+  Content-Security-Policy headers. Production HTTPS and TLS termination remain
+  deployment responsibilities.
+- SQLite backups must use SQLite's online backup API or a coordinated backup while
+  WAL is handled, and must include the database plus `$DATA_DIR/documents` and
+  `$DATA_DIR/indexes`. Restore the database and PDFs first, then start RAGScope so
+  validated per-user indexes can be rebuilt; never overwrite a live data directory
+  without a separate recovery copy.
+- The saved evaluation report is treated as an application-wide, non-tenant
+  artifact. Do not place user, document, query, or source-level data in
+  `data/evaluation/metrics.json`; tenant-specific evaluation results must be
+  stored and exposed through an owner-scoped design before being enabled.
 - Local documents, databases, indexes, evaluation output, virtual environments,
   dependencies, and build artifacts are ignored by Git.
-- This repository does not provide rate limiting, TLS termination, or a production
+- Rate limiting is process-local and is not a substitute for distributed abuse
+  protection. The repository does not provide TLS termination or a production
   deployment configuration.
 
 ## Limitations and roadmap
