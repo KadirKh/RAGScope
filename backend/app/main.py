@@ -595,8 +595,15 @@ def login(request: RegisterRequest, http_request: Request) -> LoginResponse:
         logger.warning("security_event=auth_failure event=login")
         raise HTTPException(status_code=401, detail="Invalid email or password")
     logger.info("security_event=auth_success event=login user_id=%s", user.user_id)
+    try:
+        access_token = create_access_token(user.user_id)
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service is not configured",
+        ) from exc
     return LoginResponse(
-        access_token=create_access_token(user.user_id),
+        access_token=access_token,
         user=UserResponse(user_id=user.user_id, email=user.email, created_at=user.created_at),
     )
 

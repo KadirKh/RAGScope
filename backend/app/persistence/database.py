@@ -91,8 +91,6 @@ def initialize_schema(database_path: str | Path) -> None:
                 ON documents(status);
             CREATE INDEX IF NOT EXISTS idx_chunks_document
                 ON chunks(document_id);
-            CREATE INDEX IF NOT EXISTS idx_index_manifests_owner_status
-                ON index_manifests(owner_id, status);
 
             """,
         )
@@ -121,4 +119,9 @@ def initialize_schema(database_path: str | Path) -> None:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id)"
         )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_index_manifests_owner_status "
+            "ON index_manifests(owner_id, status)"
+        )
+        connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()

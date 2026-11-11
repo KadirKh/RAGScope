@@ -75,7 +75,7 @@ class DocumentRepository:
     ) -> None:
         timestamp = utc_now()
         if owner_id is not None and self.user_by_id(owner_id) is None:
-            raise ValueError("Index owner does not exist")
+            raise ValueError("Document owner does not exist")
         with connect(self.database_path) as connection:
             connection.execute(
                 """
